@@ -80,6 +80,7 @@ func NewHandler(cfg Config, db *sql.DB, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /projects/{owner}/{repo}/settings", a.authed(a.getSettings(settings.ScopeProject)))
 	mux.HandleFunc("PUT /projects/{owner}/{repo}/settings", a.authed(a.putSettings(settings.ScopeProject)))
 	mux.HandleFunc("GET /projects/{owner}/{repo}/settings/effective", a.authed(a.getEffective))
+	mux.HandleFunc("POST /settings/device/adopt", a.authed(a.adoptDeviceSettings))
 
 	mux.HandleFunc("GET /projects/{owner}/{repo}/issues/{key}/notes", a.authed(a.getNotes))
 	mux.HandleFunc("PUT /projects/{owner}/{repo}/issues/{key}/notes", a.authed(a.putNotes))

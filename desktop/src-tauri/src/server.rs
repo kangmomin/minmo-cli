@@ -55,6 +55,16 @@ pub struct Settings {
     pub pc_id: String,
     /// 작업 폴더 경로·생성 후 스크립트를 같은 계정의 다른 PC 와 함께 쓴다. 끄면(기본) 이 PC 에만 저장한다
     pub share_paths: bool,
+    /// 이 버전 전에 만든 설정 파일인가 — 그때는 경로·스크립트를 함께 쓰는 값에만 두었을 수 있어 이 PC 의 값으로 옮긴다.
+    /// 옛 파일에는 이 키가 없다 → true. 새로 설치하면 false(함께 쓰는 지금 값에서 시작한다)
+    #[serde(default = "legacy_file")]
+    pub legacy_paths: bool,
+    /// 옮기기를 마친 "계정 id@서버 주소" — 서버의 값은 계정·서버마다 따로라 하나씩 옮긴다
+    pub paths_adopted_for: Vec<String>,
+}
+
+fn legacy_file() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -64,6 +74,8 @@ impl Default for Settings {
             close_action: CloseAction::Ask,
             pc_id: String::new(),
             share_paths: false,
+            legacy_paths: false,
+            paths_adopted_for: Vec::new(),
         }
     }
 }
@@ -357,6 +369,8 @@ pub struct SettingsInput {
     pub port: Option<u16>,
     pub close_action: Option<CloseAction>,
     pub share_paths: Option<bool>,
+    /// 옮기기를 마친 "계정 id@서버 주소"를 더한다(이미 있으면 그대로)
+    pub paths_adopted_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -365,6 +379,8 @@ pub struct SettingsView {
     pub port: u16,
     pub close_action: CloseAction,
     pub share_paths: bool,
+    pub legacy_paths: bool,
+    pub paths_adopted_for: Vec<String>,
     /// 서버 설정 요청에 붙일 PC 식별자. 경로를 함께 쓰면 None
     pub pc_id: Option<String>,
     pub warning: Option<String>,
@@ -693,6 +709,8 @@ impl ServerManager {
             port: settings.port,
             close_action: settings.close_action,
             share_paths: settings.share_paths,
+            legacy_paths: settings.legacy_paths,
+            paths_adopted_for: settings.paths_adopted_for.clone(),
             pc_id: settings.pc_header(),
             warning,
         }
@@ -720,6 +738,11 @@ impl ServerManager {
         }
         if let Some(share) = input.share_paths {
             next.share_paths = share;
+        }
+        if let Some(key) = input.paths_adopted_key.filter(|k| !k.is_empty()) {
+            if !next.paths_adopted_for.contains(&key) {
+                next.paths_adopted_for.push(key);
+            }
         }
         self.persist(app, next.clone())?;
         if next.port != current.port {
@@ -809,6 +832,8 @@ mod tests {
             close_action: CloseAction::Tray,
             pc_id: "11111111-1111-4111-8111-111111111111".into(),
             share_paths: true,
+            legacy_paths: true,
+            paths_adopted_for: vec!["u1@http://127.0.0.1:8787".into()],
         };
         save_settings(&path, &s).unwrap();
         assert_eq!(load_settings(&path), (s, None));
@@ -867,7 +892,13 @@ mod tests {
         assert_eq!(s.pc_header(), None);
         // 예전 설정 파일(식별자·공유 여부 없음)은 기본값으로 읽는다
         let old: Settings = serde_json::from_str(r#"{"port":18787,"closeAction":"tray"}"#).unwrap();
-        assert_eq!((old.pc_id.as_str(), old.share_paths), ("", false));
+        assert_eq!(
+            (old.pc_id.as_str(), old.share_paths, old.legacy_paths),
+            ("", false, true)
+        );
+        assert!(old.paths_adopted_for.is_empty());
+        // 새로 설치(파일 없음)는 옮기지 않는다
+        assert!(!Settings::default().legacy_paths);
         assert_eq!(old.pc_header(), None);
     }
 

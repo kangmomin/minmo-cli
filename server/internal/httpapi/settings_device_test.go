@@ -180,3 +180,67 @@ func TestDeviceSettings_PreflightAllowsHeader(t *testing.T) {
 		t.Errorf("Access-Control-Allow-Headers = %q", got)
 	}
 }
+
+// 예전 버전의 함께 쓰는 경로·스크립트를 이 PC 의 값으로 옮긴다 — 그 뒤로 다른 PC 가 함께 쓰는 값을 바꿔도 이 PC 의 값은 그대로다
+func TestDeviceSettings_AdoptCopiesSharedValuesOnce(t *testing.T) {
+	s := testutil.NewTestServer(t)
+	token, _ := s.Login(githubmock.CodeOK)
+	must := func(pc, method, path string, body any) map[string]any {
+		t.Helper()
+		status, m := doPC(t, s, method, path, token, pc, body)
+		if status != 200 {
+			t.Fatalf("%s %s (pc %q): %d %v", method, path, pc, status, m)
+		}
+		return m
+	}
+	must("", "PUT", "/settings", globalWith(map[string]any{"worktreePath": "~/old/{branch}", "postCreateScript": "old.ps1"}))
+	must("", "PUT", "/orgs/acme/settings", map[string]any{"mainClonePath": "~/old-org/{repo}"})
+	// PC A 가 project 단계는 이미 따로 저장했다 — 옮길 때 덮지 않는다
+	must(pcA, "PUT", "/projects/acme/widgets/settings", map[string]any{"worktreePath": "E:/mine/{branch}"})
+	// 이름 설정만 있는 단계는 옮기지 않는다(고정할 경로가 없다)
+	must("", "PUT", "/projects/acme/gadgets/settings", map[string]any{"branchTemplate": "g/{number}"})
+
+	if m := must(pcA, "POST", "/settings/device/adopt", nil); m["copied"] != float64(2) {
+		t.Errorf("first adopt copied %v, want 2 (global, org)", m["copied"])
+	}
+	if m := must(pcA, "POST", "/settings/device/adopt", nil); m["copied"] != float64(0) {
+		t.Errorf("second adopt copied %v, want 0", m["copied"])
+	}
+
+	// 함께 쓰는 값이 바뀐다(다른 PC 가 공유 모드로 저장)
+	must("", "PUT", "/settings", globalWith(map[string]any{"worktreePath": "~/new/{branch}", "postCreateScript": "new.ps1"}))
+	must("", "PUT", "/orgs/acme/settings", map[string]any{"mainClonePath": "~/new-org/{repo}"})
+
+	if m := must(pcA, "GET", "/settings", nil); m["worktreePath"] != "~/old/{branch}" || m["postCreateScript"] != "old.ps1" {
+		t.Errorf("PC A global after adopt %v", m)
+	}
+	if m := must(pcA, "GET", "/orgs/acme/settings", nil); m["mainClonePath"] != "~/old-org/{repo}" {
+		t.Errorf("PC A org after adopt %v", m)
+	}
+	if m := must(pcA, "GET", "/projects/acme/widgets/settings", nil); m["worktreePath"] != "E:/mine/{branch}" {
+		t.Errorf("PC A project kept %v", m)
+	}
+	// 옮기지 않은 단계는 나중에 정한 함께 쓰는 경로를 따른다
+	must("", "PUT", "/projects/acme/gadgets/settings", map[string]any{"branchTemplate": "g/{number}", "worktreePath": "~/g/{branch}"})
+	if m := must(pcA, "GET", "/projects/acme/gadgets/settings", nil); m["worktreePath"] != "~/g/{branch}" {
+		t.Errorf("PC A gadgets follows shared %v", m)
+	}
+	// 옮기지 않은 PC 는 계속 함께 쓰는 값을 따른다
+	if m := must(pcB, "GET", "/settings", nil); m["worktreePath"] != "~/new/{branch}" {
+		t.Errorf("PC B global %v", m)
+	}
+}
+
+func TestDeviceSettings_AdoptRequiresPCAndLogin(t *testing.T) {
+	s := testutil.NewTestServer(t)
+	token, _ := s.Login(githubmock.CodeOK)
+	if status, m := doPC(t, s, "POST", "/settings/device/adopt", token, "", nil); status != http.StatusBadRequest || m["field"] != "pc" {
+		t.Errorf("without PC header: %d %v", status, m)
+	}
+	if status, m := doPC(t, s, "POST", "/settings/device/adopt", token, "bad", nil); status != http.StatusBadRequest || m["field"] != "pc" {
+		t.Errorf("malformed PC header: %d %v", status, m)
+	}
+	if status, m := doPC(t, s, "POST", "/settings/device/adopt", "", pcA, nil); status != http.StatusUnauthorized {
+		t.Errorf("without login: %d %v", status, m)
+	}
+}

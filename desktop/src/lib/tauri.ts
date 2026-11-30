@@ -130,11 +130,18 @@ export type ServerSettings = {
   sharePaths?: boolean
   /** 서버 설정 요청에 붙일 이 PC 의 식별자. 경로를 함께 쓰면 null */
   pcId?: string | null
+  /** 이 버전 전에 만든 설정 파일인가 — 그때 함께 쓰는 값에만 둔 경로·스크립트를 이 PC 의 값으로 옮긴다(새로 설치하면 false) */
+  legacyPaths?: boolean
+  /** 옮기기를 마친 "계정 id@서버 주소" */
+  pathsAdoptedFor?: string[]
   /** 설정 파일이 깨져 기본값으로 시작한 경우 등 */
   warning: string | null
 }
 /** 바꿀 값만 */
-export type ServerSettingsInput = Partial<Pick<ServerSettings, 'port' | 'closeAction' | 'sharePaths'>>
+export type ServerSettingsInput = Partial<Pick<ServerSettings, 'port' | 'closeAction' | 'sharePaths'>> & {
+  /** 옮기기를 마친 "계정 id@서버 주소"를 더한다 */
+  pathsAdoptedKey?: string
+}
 
 /** Claude Code 하위 에이전트의 메타 파일(src-tauri/src/commands/agents.rs SubagentFile) — meta 는 meta.json 원문 */
 export type SubagentFile = { id: string; meta: string; updatedMs: number }

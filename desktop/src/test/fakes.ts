@@ -207,6 +207,7 @@ export function createFakeApi(overrides: Partial<ApiClient> = {}): Mocked<ApiCli
     issueCliCode: unexpected('issueCliCode'),
     syncExport: unexpected('syncExport'),
     syncImport: unexpected('syncImport'),
+    adoptDeviceSettings: unexpected('adoptDeviceSettings'),
     exchangeCliCode: unexpected('exchangeCliCode'),
     listSessions: unexpected('listSessions'),
     revokeSession: unexpected('revokeSession'),

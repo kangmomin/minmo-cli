@@ -14,6 +14,7 @@ import { useAgentTracker } from '../features/agents/useAgentTracker'
 import { useWindowViewBroadcast } from '../features/agents/windowView'
 import { ensureDefaultOpen, homeOf } from '../features/issue/defaultOpen'
 import { useLegacyE2eCleanup } from '../features/issue/legacyE2eCleanup'
+import { useLegacyPathsMigration } from '../features/server/legacyPathsMigration'
 import { useDeepLinkOpen } from '../features/remote/deepLink'
 import { useAgentPublisher, usePeerAgents } from '../features/remote/peerAgents'
 import { usePeerSync } from '../features/remote/peerSync'
@@ -86,6 +87,7 @@ export function Workspace() {
   useAgentTracker()
   // 열린 작업 폴더에서 지운 기능이 남긴 결과 폴더(.minmo/e2e)를 정리한다(#111)
   useLegacyE2eCleanup()
+  useLegacyPathsMigration()
   // 이 창이 보는 이슈를 다른 창(알림을 띄우는 주 창)에 알린다
   useWindowViewBroadcast()
   // 그 알림을 누르면 해당 터미널로 간다
