@@ -114,6 +114,32 @@ func UpsertForDevice(ctx context.Context, db *sql.DB, userID, device string, sco
 	return GetForDevice(ctx, db, userID, device, scope, owner, repo)
 }
 
+// AdoptForDevice 는 함께 쓰는 행의 PC 별 필드를 그 PC 의 행으로 복사하고, 복사한 행 수를 돌려준다.
+// Why: PC 별 설정(0007) 전에는 경로·스크립트가 함께 쓰는 행에만 있었다. 그 PC 의 행이 없으면 상속이라,
+// 다른 PC 가 함께 쓰는 값을 고치면 이 PC 의 경로도 바뀐다 — 업그레이드 때 한 번 지금 값을 이 PC 의 것으로 고정한다.
+// 이미 이 PC 의 행이 있는 단계는 그대로 둔다(PC 에서 고친 값 보호). 여러 번 불러도 결과가 같다.
+// PC 별 필드가 모두 비어 있는(NULL) 행은 옮기지 않는다 — 고정할 값이 없고, 다른 PC 가 나중에 정한 값을 따라가게 둔다.
+func AdoptForDevice(ctx context.Context, db *sql.DB, userID, device string, now time.Time) (int64, error) {
+	res, err := db.ExecContext(ctx, `
+		INSERT INTO device_settings (user_id, device_id, scope, owner, repo,
+			worktree_path, main_clone_path, post_create_script, post_create_script_posix, ignored_copy_exclude, updated_at)
+		SELECT user_id, ?, scope, owner, repo,
+			worktree_path, main_clone_path, post_create_script, post_create_script_posix, ignored_copy_exclude, ?
+		FROM settings WHERE user_id = ?
+			AND (worktree_path IS NOT NULL OR main_clone_path IS NOT NULL OR post_create_script IS NOT NULL
+				OR post_create_script_posix IS NOT NULL OR ignored_copy_exclude IS NOT NULL)
+		ON CONFLICT (user_id, device_id, scope, owner, repo) DO NOTHING`,
+		device, now.UnixMilli(), userID)
+	if err != nil {
+		return 0, fmt.Errorf("PC 별 설정 옮기기 실패: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("PC 별 설정 옮기기 실패: %w", err)
+	}
+	return n, nil
+}
+
 // GetEffectiveForDevice 는 GetEffective 와 같되, 단계마다 그 PC 의 값을 먼저 쓴다.
 func GetEffectiveForDevice(ctx context.Context, db *sql.DB, userID, device, owner, repo string) (Effective, error) {
 	recs, err := loadScopes(ctx, db, userID, owner, repo)

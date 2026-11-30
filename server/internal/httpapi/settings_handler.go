@@ -161,6 +161,26 @@ func (a *api) putSettings(scope settings.Scope) func(http.ResponseWriter, *http.
 	}
 }
 
+// adoptDeviceSettings 는 함께 쓰는 경로·스크립트를 이 PC 의 값으로 옮긴다(예전 버전 설정의 마이그레이션).
+// PC 식별자가 꼭 있어야 한다 — 없으면 옮길 곳이 없다.
+func (a *api) adoptDeviceSettings(w http.ResponseWriter, r *http.Request, s session) {
+	pc, e := pcID(r)
+	if e != nil {
+		writeAPIError(w, e)
+		return
+	}
+	if pc == "" {
+		writeAPIError(w, badRequest(CodeInvalidPathParam, "pc"))
+		return
+	}
+	n, err := settings.AdoptForDevice(r.Context(), a.db, s.userID, pc, a.now())
+	if err != nil {
+		a.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"copied": n})
+}
+
 // E12
 func (a *api) getEffective(w http.ResponseWriter, r *http.Request, s session) {
 	owner, repo, e := scopeTarget(r, settings.ScopeProject)
