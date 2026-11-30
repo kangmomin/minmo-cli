@@ -82,6 +82,7 @@ export function createFakeApi(overrides: Partial<ApiClient> = {}): Mocked<ApiCli
     revokeSession: async () => undefined,
     syncExport: unexpected('syncExport'),
     syncImport: unexpected('syncImport'),
+    adoptDeviceSettings: unexpected('adoptDeviceSettings'),
   }
   return mockAll(base, overrides)
 }

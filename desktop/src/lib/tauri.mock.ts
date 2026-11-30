@@ -174,11 +174,14 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
   const notifyClickListeners = new Set<(target: NotifyTarget) => void>()
   const serverListeners = new Set<(s: ServerStatus) => void>()
   let serverStatus: ServerStatus = { state: 'running', port: mockServerPort(), message: null }
-  const server = { port: serverStatus.port, closeAction: 'ask' as CloseAction, sharePaths: false }
+  const server = { port: serverStatus.port, closeAction: 'ask' as CloseAction, sharePaths: false, pathsAdoptedFor: [] as string[] }
   const serverView = (): ServerSettings => ({
     port: server.port,
     closeAction: server.closeAction,
     sharePaths: server.sharePaths,
+    // mock 은 새로 설치한 것으로 본다(옮기지 않는다)
+    legacyPaths: false,
+    pathsAdoptedFor: server.pathsAdoptedFor,
     // mock 은 native 가 아니라 앱이 이 값을 쓰지 않는다
     pcId: null,
     warning: null,
@@ -649,6 +652,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
       if (input.port !== undefined) server.port = input.port
       if (input.closeAction !== undefined) server.closeAction = input.closeAction
       if (input.sharePaths !== undefined) server.sharePaths = input.sharePaths
+      if (input.pathsAdoptedKey && !server.pathsAdoptedFor.includes(input.pathsAdoptedKey)) server.pathsAdoptedFor = [...server.pathsAdoptedFor, input.pathsAdoptedKey]
       return serverView()
     },
     serverRestart: async () => emitServer({ state: 'running', port: server.port, message: null }),

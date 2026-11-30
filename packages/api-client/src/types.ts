@@ -83,3 +83,5 @@ export type SyncNote = { owner: string; repo: string; key: string; body: string;
 export type SyncDoc = { nowMs?: number; settings: SyncSetting[]; notes: SyncNote[] }
 /** 넣은 수와 넣지 않은 수(더 새롭지 않거나 규칙에 맞지 않는 것) */
 export type SyncResult = { settings: number; notes: number; skipped: number }
+/** POST /settings/device/adopt — 이 PC 의 값으로 옮긴 단계(global·org·project 행) 수 */
+export type DeviceAdoptResult = { copied: number }

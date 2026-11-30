@@ -18,7 +18,7 @@ import type {
   Sessions,
   TokenOverride,
   VisibleRepos,
-  VisibleReposInput, SyncDoc, SyncResult } from './types'
+  VisibleReposInput, SyncDoc, SyncResult, DeviceAdoptResult } from './types'
 
 export type ApiClientOptions = {
   baseUrl: string
@@ -42,6 +42,8 @@ export interface ApiClient {
   getSettings(scope: SettingsScope): Promise<SettingsRecord>
   putSettings(scope: SettingsScope, input: SettingsInput): Promise<SettingsRecord>
   getEffective(owner: string, repo: string): Promise<Effective>
+  /** 함께 쓰는 경로·스크립트를 이 PC 의 값으로 옮긴다(예전 버전 설정 마이그레이션). PC 식별자가 있어야 한다 */
+  adoptDeviceSettings(): Promise<DeviceAdoptResult>
   getNotes(owner: string, repo: string, key: string): Promise<Notes>
   putNotes(owner: string, repo: string, key: string, input: NotesInput): Promise<Notes>
   getVisibleRepos(): Promise<VisibleRepos>
@@ -198,6 +200,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     getSettings: (scope) => request<SettingsRecord>(scopePath(scope), { pc: true }),
     putSettings: (scope, input) => request<SettingsRecord>(scopePath(scope), { method: 'PUT', body: input, pc: true }),
     getEffective: (owner, repo) => request<Effective>(`/projects/${seg(owner)}/${seg(repo)}/settings/effective`, { pc: true }),
+    adoptDeviceSettings: () => request<DeviceAdoptResult>('/settings/device/adopt', { method: 'POST', pc: true }),
     getNotes: (owner, repo, key) => request<Notes>(notesPath(owner, repo, key)),
     putNotes: (owner, repo, key, input) => {
       // baseUpdatedAt 생략(무조건 덮어쓰기)과 null("행이 없어야 함")을 구분 — 생략이면 키 자체를 보내지 않는다
