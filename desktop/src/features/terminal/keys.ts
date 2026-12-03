@@ -123,6 +123,13 @@ export function createTerminalKeyHandler(
   // 읽혀 실행 중인 명령을 끊게 된다
   let copying = false
   return (e) => {
+    // Shift+Tab 은 셸로 보낸다(에이전트 CLI 의 모드 전환, #123). Why: screenReaderMode 에서 xterm 은 ESC[Z 를 보낸 뒤
+    // 이벤트를 막지 않아 브라우저가 포커스를 옮긴다. 기본 동작만 막고 전송은 xterm 에 맡긴다 — 탈출은 Ctrl+Shift+M
+    // e.code 도 본다 — 일부 환경(Linux WebKitGTK)은 Shift+Tab 의 e.key 를 'Tab' 이 아닌 값으로 준다
+    if ((e.key === 'Tab' || e.code === 'Tab') && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (e.type === 'keydown') e.preventDefault()
+      return true
+    }
     // 한글 등 조합 중의 Enter·Backspace 는 조합을 끝내거나 지우는 키다 — 가로채지 않는다
     if (send && !e.altKey && !e.metaKey && !e.isComposing) {
       const data =

@@ -928,6 +928,36 @@ describe('편집 키 (Ctrl+Backspace 단어 지우기 · Shift+Enter 줄바꿈)'
   })
 })
 
+describe('Shift+Tab (#123 — 포커스 이동 대신 셸로)', () => {
+  const key = (init: KeyboardEventInit, type = 'keydown') => new KeyboardEvent(type, { cancelable: true, key: 'Tab', code: 'Tab', ...init })
+
+  it('Shift+Tab 은 포커스 이동(기본 동작)을 막고 xterm 이 셸로 보내게 둔다 — send 가 없어도 같다', () => {
+    const sent: string[] = []
+    for (const h of [createTerminalKeyHandler(vi.fn(), undefined, undefined, (d) => void sent.push(d)), createTerminalKeyHandler(vi.fn())]) {
+      const down = key({ shiftKey: true })
+      expect(h(down)).toBe(true)
+      expect(down.defaultPrevented).toBe(true)
+      // 누르고 있어도(반복) 막고, key 값이 'Tab' 이 아니어도 물리 키(code)로 알아본다
+      for (const init of [{ shiftKey: true, repeat: true }, { shiftKey: true, key: 'ISO_Left_Tab' }]) {
+        const e = key(init)
+        expect(h(e)).toBe(true)
+        expect(e.defaultPrevented).toBe(true)
+      }
+      expect(h(key({ shiftKey: true }, 'keyup'))).toBe(true)
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('그냥 Tab 과 다른 수정 키 조합은 건드리지 않는다', () => {
+    const h = createTerminalKeyHandler(vi.fn(), undefined, undefined, vi.fn())
+    for (const init of [{}, { shiftKey: true, ctrlKey: true }, { shiftKey: true, altKey: true }, { shiftKey: true, metaKey: true }]) {
+      const e = key(init)
+      expect(h(e)).toBe(true)
+      expect(e.defaultPrevented).toBe(false)
+    }
+  })
+})
+
 describe('복사·붙여넣기 (Ctrl+C / Ctrl+V — Windows Terminal 방식)', () => {
   const key = (init: KeyboardEventInit, type = 'keydown') => new KeyboardEvent(type, { ctrlKey: true, cancelable: true, ...init })
   function handler(selected = '') {
