@@ -19,6 +19,7 @@ import type { TerminalSessionSpec } from './TerminalTab'
 
 type Opened = { issueId: string; tabId: string; paneIds: string[] }
 type Editing = Opened & { initial: string; style: CSSProperties; focusNow: boolean }
+type CloseResult = 'confirm' | 'selected' | 'other' | null
 
 const labelOf = (t: TermTab, names: Record<string, string> | undefined) => names?.[t.id] ?? String(t.no)
 
@@ -91,23 +92,48 @@ export function TerminalTabsBar({ spec }: { spec: TerminalSessionSpec }) {
     [issueId, spec, tauri],
   )
 
-  const requestClose = useCallback(
-    (tabId: string): 'confirm' | 'selected' | 'other' | null => {
-      const t = tabList(useUiStore.getState().panes[issueId]?.tree ?? null).find((x) => x.id === tabId)
-      if (!t) return null
-      const paneIds = leafIds(t.node)
-      if (paneIds.length === 1) return closeNow(tabId) ? 'selected' : 'other'
-      setConfirm({ issueId, tabId, paneIds })
-      return 'confirm'
+  // Why(#134): 셸이 있을 수 있으면 확인한다(모르면 확인). terminalIds 는 마운트한 패널·poll 로 본 것만 알아
+  // 숨은 탭·다른 창의 PTY 는 로컬에 물어본다. 원격은 물으려면 ssh 가 들고 -pN tmux 세션이 남아 있을 수 있어 늘 확인한다
+  const mayHaveShell = useCallback(
+    (tabId: string, paneIds: string[]): boolean | Promise<boolean> => {
+      const live = useUiStore.getState().terminalIds
+      if (spec.remote || paneIds.some((p) => p in live)) return true
+      // 마운트된 탭 = 셸이 떠 있거나 뜨는 중(terminalIds 는 ptySpawn 뒤에 채워진다)
+      if (document.getElementById(tabDomIds(issueId, tabId).panel)?.hasChildNodes()) return true
+      return Promise.all(paneIds.map((p) => tauri.ptyFind(p))).then(
+        (found) => found.some(Boolean),
+        () => true,
+      )
     },
-    [issueId, closeNow],
+    [issueId, spec.remote, tauri],
+  )
+
+  /** 바로 닫거나 확인 대화상자를 연다. 결과는 done 으로 — 셸을 물어보면 늦게 온다 */
+  const requestClose = useCallback(
+    (tabId: string, done: (r: CloseResult) => void) => {
+      const t = tabList(useUiStore.getState().panes[issueId]?.tree ?? null).find((x) => x.id === tabId)
+      if (!t) return done(null)
+      const opened: Opened = { issueId, tabId, paneIds: leafIds(t.node) }
+      const decide = (shell: boolean) => {
+        // Why: 물어보는 사이 이슈를 바꿨거나 다른 기기가 그 탭을 지웠으면 아무것도 하지 않는다
+        if (!liveTab(opened)) return done(null)
+        if (!shell) return done(closeNow(tabId) ? 'selected' : 'other')
+        setConfirm(opened)
+        done('confirm')
+      }
+      const shell = mayHaveShell(tabId, opened.paneIds)
+      if (typeof shell === 'boolean') decide(shell)
+      else void shell.then(decide)
+    },
+    [issueId, closeNow, mayHaveShell],
   )
   const closeFromBar = useCallback(
     (tabId: string) => {
       const hadFocus = document.activeElement === tabButton(tabId)
-      const r = requestClose(tabId)
-      // Why: 포커스한 버튼이 사라지면 둘 곳이 없다 — 그때와 고른 탭을 닫았을 때만 고른 탭 버튼으로 옮긴다
-      if (r === 'selected' || (r === 'other' && hadFocus)) afterRender.current = focusSelected
+      requestClose(tabId, (r) => {
+        // Why: 포커스한 버튼이 사라지면 둘 곳이 없다 — 그때와 고른 탭을 닫았을 때만 고른 탭 버튼으로 옮긴다
+        if (r === 'selected' || (r === 'other' && hadFocus)) afterRender.current = focusSelected
+      })
     },
     [requestClose, focusSelected, tabButton],
   )
@@ -165,10 +191,15 @@ export function TerminalTabsBar({ spec }: { spec: TerminalSessionSpec }) {
   const onMenuClose = useCallback(
     (tabId: string) => {
       const prev = menuPrev.current
-      const r = requestClose(tabId)
-      // Why: 메뉴 전 포커스가 남아 있으면 그대로 둔다 — 고른 탭을 닫았거나 그 요소가 사라졌으면 고른 탭 버튼으로
-      menuFocus.current =
-        r === 'confirm' ? () => undefined : () => (r === 'other' && prev instanceof HTMLElement && prev.isConnected ? prev.focus() : focusSelected())
+      let sync = true
+      requestClose(tabId, (r) => {
+        // Why: 메뉴 전 포커스가 남아 있으면 그대로 둔다 — 고른 탭을 닫았거나 그 요소가 사라졌으면 고른 탭 버튼으로
+        const f = r === 'confirm' ? () => undefined : () => (r === 'other' && prev instanceof HTMLElement && prev.isConnected ? prev.focus() : focusSelected())
+        // Why: 셸을 물어본 결과는 메뉴가 닫힌 뒤에 온다 — 그때는 다음 렌더 뒤에 옮긴다(대화상자는 스스로 포커스한다)
+        if (sync) menuFocus.current = f
+        else if (r !== 'confirm') afterRender.current = f
+      })
+      sync = false
     },
     [requestClose, focusSelected],
   )
@@ -265,7 +296,7 @@ export function TerminalTabsBar({ spec }: { spec: TerminalSessionSpec }) {
           <DialogHeader>
             <DialogTitle>터미널 탭 닫기</DialogTitle>
             <DialogDescription>
-              {confirmTab ? labelOf(confirmTab, names) : ''} 탭의 터미널 {confirmPanes.length}개를 모두 닫습니다. 실행 중인 프로그램도 끝납니다.
+              {confirmTab ? labelOf(confirmTab, names) : ''} 탭의 터미널{confirmPanes.length > 1 ? ` ${confirmPanes.length}개를 모두` : '을'} 닫습니다. 실행 중인 프로그램이 있으면 함께 끝납니다.
               {spec.remote?.tmux && first !== undefined && confirmPanes.includes(first) && ' 원격 기본 tmux 세션은 남습니다.'}
             </DialogDescription>
           </DialogHeader>

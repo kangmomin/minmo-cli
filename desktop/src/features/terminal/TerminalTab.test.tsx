@@ -1917,28 +1917,104 @@ describe('터미널 탭 (#120)', () => {
     expect(useUiStore.getState().tabNames[X.issueId]).toEqual({ t0: '빌드' })
   })
 
-  it('AC-09 패널 1개인 탭의 [×] 는 확인 없이 그 탭을 닫고 그 터미널을 끝낸다 — 이웃 탭으로 바뀐다', async () => {
+  /** 탭 닫기 확인 대화상자의 [닫기] */
+  const confirmCloseDialog = () => fireEvent.click(within(screen.getByRole('dialog', { name: '터미널 탭 닫기' })).getByRole('button', { name: '닫기' }))
+
+  it('#134 셸이 떠 있는 패널 1개 탭의 [×] 도 확인 대화상자 — [닫기] 면 그 탭을 닫고 그 터미널을 끝낸다(이웃 탭으로)', async () => {
     const t = setupTabs()
     await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
     fireEvent.click(plus())
     await vi.waitFor(() => expect(useUiStore.getState().terminalIds).toHaveProperty([XP(2)], 'pty-2'))
     clickClose('2')
-    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('dialog', { name: '터미널 탭 닫기' })).toHaveTextContent('2 탭의 터미널을 닫습니다. 실행 중인 프로그램이 있으면 함께 끝납니다.')
+    expect(t.tauri.ptyKill).not.toHaveBeenCalled()
+    confirmCloseDialog()
     await vi.waitFor(() => expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-2'))
     expect(tabNamesShown()).toEqual(['1'])
     expect(tab('1')).toHaveAttribute('aria-selected', 'true')
     expect(t.tauri.ptyKill).not.toHaveBeenCalledWith('pty-1')
   })
 
-  it('AC-09 고른 탭을 바로 닫으면(Delete) 포커스는 새로 고른 탭 버튼으로 간다', async () => {
+  it('#134 셸이 없는 탭(한 번도 열지 않았고 이 PC 에도 PTY 가 없음)의 [×] 는 PTY 를 물어본 뒤 확인 없이 닫는다', async () => {
+    useUiStore.setState({ panes: { [X.issueId]: { tree: TWO(), focused: null, seq: 2, first: XP(1), tabSeq: 2 } } })
     const t = setupTabs()
+    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
+    expect(useUiStore.getState().terminalIds).not.toHaveProperty([XP(2)])
+    clickClose('2')
+    await vi.waitFor(() => expect(tabNamesShown()).toEqual(['1']))
+    expect(t.tauri.ptyFind).toHaveBeenCalledWith(XP(2))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(t.tauri.ptyKill).not.toHaveBeenCalled()
+  })
+
+  it('#134 마운트하지 않은 탭이라도 이 PC 에 그 패널의 PTY 가 있으면(다른 창·poll 전) 확인한다', async () => {
+    useUiStore.setState({ panes: { [X.issueId]: { tree: TWO(), focused: null, seq: 2, first: XP(1), tabSeq: 2 } } })
+    const FOUND = { id: 'pty-7', scrollback: '', offset: 0, cols: 80, rows: 24 }
+    const t = setupTabs({ tauri: { ptyFind: async (key) => (key === XP(2) ? FOUND : null) } })
+    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
+    clickClose('2')
+    await screen.findByRole('dialog', { name: '터미널 탭 닫기' })
+    expect(t.tauri.ptyKill).not.toHaveBeenCalled()
+    confirmCloseDialog()
+    await vi.waitFor(() => expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-7'))
+    expect(tabNamesShown()).toEqual(['1'])
+  })
+
+  it('#134 PTY 를 물어보다 실패하면 확인한다', async () => {
+    useUiStore.setState({ panes: { [X.issueId]: { tree: TWO(), focused: null, seq: 2, first: XP(1), tabSeq: 2 } } })
+    const t = setupTabs({
+      tauri: {
+        ptyFind: async (key) => {
+          if (key === XP(2)) throw new Error('boom')
+          return null
+        },
+      },
+    })
+    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
+    clickClose('2')
+    await screen.findByRole('dialog', { name: '터미널 탭 닫기' })
+    expect(useUiStore.getState().panes[X.issueId].tree).toEqual(TWO())
+  })
+
+  it('#134 셸이 뜨는 중인 탭(아직 terminalIds 에 없음)도 확인한다', async () => {
+    let n = 0
+    let release: () => void = () => undefined
+    const t = setupTabs({
+      tauri: {
+        ptySpawn: async () => {
+          if (++n === 2) await new Promise<void>((r) => (release = r))
+          return `pty-${n}`
+        },
+      },
+    })
     await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
     fireEvent.click(plus())
     await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(2))
+    expect(useUiStore.getState().terminalIds).not.toHaveProperty([XP(2)])
+    clickClose('2')
+    expect(screen.getByRole('dialog', { name: '터미널 탭 닫기' })).toBeInTheDocument()
+    act(() => release())
+  })
+
+  it('#134 원격 세션의 탭은 늘 확인한다(-pN tmux 세션이 남아 있을 수 있다)', async () => {
+    useUiStore.setState({ panes: { [RX.issueId]: { tree: TWO(RP), focused: null, seq: 2, first: RP(1), tabSeq: 2 } } })
+    const t = setupTabs({ spec: RX })
+    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
+    clickClose('2')
+    expect(screen.getByRole('dialog', { name: '터미널 탭 닫기' })).toBeInTheDocument()
+    expect(t.tauri.ptyFind).not.toHaveBeenCalledWith(RP(2))
+  })
+
+  it('AC-09 고른 탭을 Delete → [닫기] 로 닫으면 포커스는 새로 고른 탭 버튼으로 간다', async () => {
+    const t = setupTabs()
+    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
+    fireEvent.click(plus())
+    await vi.waitFor(() => expect(useUiStore.getState().terminalIds).toHaveProperty([XP(2)], 'pty-2'))
     act(() => tab('2').focus())
     fireEvent.keyDown(tab('2'), { key: 'Delete' })
+    confirmCloseDialog()
     expect(tabNamesShown()).toEqual(['1'])
-    expect(tab('1')).toHaveFocus()
+    await vi.waitFor(() => expect(tab('1')).toHaveFocus())
   })
 
   /** 탭 1 = 패널 2개(Ctrl+D), 탭 2 = 패널 1개, 고른 탭은 2 */
@@ -1956,7 +2032,7 @@ describe('터미널 탭 (#120)', () => {
     const t = await twoPaneTab()
     clickClose('1')
     const dialog = screen.getByRole('dialog', { name: '터미널 탭 닫기' })
-    expect(dialog).toHaveTextContent('1 탭의 터미널 2개를 모두 닫습니다. 실행 중인 프로그램도 끝납니다.')
+    expect(dialog).toHaveTextContent('1 탭의 터미널 2개를 모두 닫습니다. 실행 중인 프로그램이 있으면 함께 끝납니다.')
     fireEvent.click(within(dialog).getByRole('button', { name: '닫기' }))
     await vi.waitFor(() => expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-2'))
     expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-1')
@@ -2089,13 +2165,14 @@ describe('터미널 탭 (#120)', () => {
   })
 
   it('EC-15 고르지 않은 탭의 [×] 는 포커스·선택을 옮기지 않고(mouseDown 기본 동작을 막음) 그 탭만 닫는다', async () => {
+    // 탭 1 은 셸을 연 적이 없어 확인 없이 닫힌다(#134)
+    useUiStore.setState({ panes: { [X.issueId]: { tree: TWO(), focused: null, seq: 2, first: XP(1), tabSeq: 2, tab: 't2' } } })
     const t = setupTabs()
     await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
-    fireEvent.click(plus())
-    await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(2))
+    expect(t.tauri.ptySpawn.mock.calls[0][0].key).toBe(XP(2))
     act(() => tab('2').focus())
     expect(clickClose('1')).toBe(false)
-    expect(tabNamesShown()).toEqual(['2'])
+    await vi.waitFor(() => expect(tabNamesShown()).toEqual(['2']))
     expect(tab('2')).toHaveAttribute('aria-selected', 'true')
     expect(tab('2')).toHaveFocus()
   })
@@ -2109,6 +2186,7 @@ describe('터미널 탭 (#120)', () => {
     const t = setupTabs({ spec: RX, tauri: { ptyFind } })
     await vi.waitFor(() => expect(t.tauri.ptySpawn).toHaveBeenCalledTimes(1))
     clickClose('2')
+    confirmCloseDialog()
     await vi.waitFor(() => expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-7'))
     await vi.waitFor(() => expect(t.tauri.sshExec).toHaveBeenCalledTimes(1))
     expect(t.tauri.sshExec.mock.calls[0].slice(0, 2)).toEqual(['my-server', ['tmux', '-L', 'minmo', 'kill-session', '-t', '=minmo-x-p2']])
@@ -2250,7 +2328,7 @@ describe('터미널 탭 (#120)', () => {
     expect(tab('서버')).toHaveFocus()
     expect(tab('1')).toHaveAttribute('aria-selected', 'true')
     fireEvent.keyDown(tab('서버'), { key: 'Delete' })
-    expect(tabNamesShown()).toEqual(['1', '3'])
+    await vi.waitFor(() => expect(tabNamesShown()).toEqual(['1', '3']))
     expect(tab('1')).toHaveAttribute('aria-selected', 'true')
   })
 
@@ -2265,6 +2343,7 @@ describe('터미널 탭 (#120)', () => {
     fireEvent.keyDown(nameInput(), { key: 'Escape' })
     fireEvent.contextMenu(tab('1'))
     fireEvent.click(await screen.findByRole('menuitem', { name: '탭 닫기 (Delete)' }))
+    confirmCloseDialog()
     await vi.waitFor(() => expect(tabNamesShown()).toEqual(['2']))
   })
 
