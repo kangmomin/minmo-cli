@@ -141,6 +141,8 @@ export interface UiState {
   tabBeforeAnswer: WorkTab
   summaryClaudeReply: boolean
   summaryJev: boolean
+  /** 상단 바·이슈 헤더·답변 요약을 한 줄로 줄여 터미널을 넓힌다(persist, 이 기기 전체) */
+  compact: boolean
   /** Why: 공유하되 persist 하지 않는다 */
   tabNames: Record<string, Record<string, string>>
 
@@ -148,6 +150,7 @@ export interface UiState {
   setViewMode(m: ViewMode): void
   setSummaryClaudeReply(v: boolean): void
   setSummaryJev(v: boolean): void
+  setCompact(v: boolean): void
   selectIssue(id: string | null): void
   setTab(t: WorkTab): void
   setWorktree(id: string, e: WorktreeEntry): void
@@ -231,6 +234,7 @@ export const useUiStore = create<UiState>()(
       tabBeforeAnswer: 'terminal',
       summaryClaudeReply: true,
       summaryJev: false,
+      compact: false,
       setViewMode: (viewMode) => {
         const s = get()
         // Why: 다시 고른 answer 가 tabBeforeAnswer 를 'terminal' 로 덮지 않게 — set 도 하지 않는다(persist 는 set 마다 저장)
@@ -239,6 +243,7 @@ export const useUiStore = create<UiState>()(
       },
       setSummaryClaudeReply: (summaryClaudeReply) => set({ summaryClaudeReply }),
       setSummaryJev: (summaryJev) => set({ summaryJev }),
+      setCompact: (compact) => set({ compact }),
       tabNames: {},
       setExpanded: (id, v) => set((s) => ({ expanded: { ...s.expanded, [id]: v } })),
       selectIssue: (selectedIssueId) => set((s) => ({ selectedIssueId, selectSeq: s.selectSeq + 1 })),
@@ -506,6 +511,7 @@ export const useUiStore = create<UiState>()(
         tabBeforeAnswer: s.tabBeforeAnswer,
         summaryClaudeReply: s.summaryClaudeReply,
         summaryJev: s.summaryJev,
+        compact: s.compact,
       }),
       // v1: Ghostty 가 새 기본 테마다. 예전에는 고른 적이 없어도 기본값 'black' 이 저장돼 있었으므로, 저장된 'black' 을
       // 한 번만 Ghostty 로 옮긴다(직접 고른 'light' 는 그대로 둔다). 그 뒤에 고른 블랙은 유지된다
@@ -537,6 +543,7 @@ export const useUiStore = create<UiState>()(
           ...(viewMode === 'answer' ? { tab: 'terminal' as const } : {}),
           summaryClaudeReply: typeof state.summaryClaudeReply === 'boolean' ? state.summaryClaudeReply : current.summaryClaudeReply,
           summaryJev: typeof state.summaryJev === 'boolean' ? state.summaryJev : current.summaryJev,
+          compact: typeof state.compact === 'boolean' ? state.compact : current.compact,
         }
       },
     },

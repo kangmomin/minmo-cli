@@ -1,6 +1,7 @@
-import { AppWindowIcon, ListTreeIcon, LogOutIcon, MessagesSquareIcon, SettingsIcon } from 'lucide-react'
+import { AppWindowIcon, ListTreeIcon, LogOutIcon, Maximize2Icon, MessagesSquareIcon, Minimize2Icon, SettingsIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import { Button } from '../components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip'
@@ -97,6 +98,8 @@ export function Workspace() {
 
   const answer = useUiStore((s) => s.viewMode === 'answer')
   const setViewMode = useUiStore((s) => s.setViewMode)
+  const compact = useUiStore((s) => s.compact)
+  const setCompact = useUiStore((s) => s.setCompact)
   // Why: 범위 창(#105)은 그 범위의 트리만 다룬다 — 모든 세션을 보는 답변 모드 버튼을 두지 않는다.
   const [scoped] = useState(() => windowScope() !== null)
   const narrow = useNarrow()
@@ -160,6 +163,21 @@ export function Workspace() {
   const issueAlias = selectedId ? aliasOfIssue(selectedId) : null
   // 고른 이슈의 호스트에 아직 연결하지 않았으면 연결한다(앱을 다시 켠 뒤, 호스트 정보를 고친 뒤 등)
   const issueHost = useHostStatus(issueAlias)
+  // Why: compact 에서는 이슈 머리줄을 상단 바 한 줄에 넣어 터미널 높이를 넓힌다 — 연결 전 안내는 지금처럼 main 에 둔다.
+  // 좁은 화면에서 트리를 보는 동안은 main 과 같이 감춘다
+  const headerInBar = compact && !(narrow && showTree) && Boolean(target && selectedId && issueHost.ready)
+  // Why: 머리줄은 늘 같은 portal 노드에 그리고 그 노드만 상단 바·main 사이로 옮긴다 — 다시 마운트하면 이 화면에서 닫은 기록 같은 상태가 사라진다
+  const [issueHeaderHost] = useState(() => {
+    const el = document.createElement('div')
+    el.className = 'contents'
+    return el
+  })
+  const barSlot = useRef<HTMLDivElement>(null)
+  const mainSlot = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const to = headerInBar ? barSlot.current : mainSlot.current
+    if (to && issueHeaderHost.parentNode !== to) to.appendChild(issueHeaderHost)
+  })
   // Why: 이슈 테이커가 도는 창(이 PC 의 주 창)은 고른 이슈가 없어도 배경 실행 터미널을 숨겨 둔다
   const keepTerminals = isHost && isPrimaryWindow()
   // Why: 다시 켠 뒤·새 창에서는 열기 상태·targets 가 비어 있다 — 기본이 골라져 있으면 호스트가 준비될 때 다시 만든다.
@@ -188,14 +206,22 @@ export function Workspace() {
     <TakerActionsProvider value={takerActions}>
     <HostScope alias={connection.ready ? connection.selected : null}>
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 max-md:px-2">
+      <header className={compact ? 'flex items-center gap-x-2 border-b px-2 py-1' : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 max-md:px-2'}>
         <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={showTree ? '작업 화면 보기' : answer ? '세션 목록 보기' : '이슈 목록 보기'} aria-pressed={showTree} onClick={() => setShowTree((v) => !v)}>
           <ListTreeIcon />
         </Button>
-        <span className="font-semibold">minmo</span>
-        <AppVersion />
-        <span className="flex-1" />
-        {auth.me && <span className="text-sm text-muted-foreground">{auth.me.githubLogin}</span>}
+        {!compact && (
+          <>
+            <span className="font-semibold">minmo</span>
+            <AppVersion />
+          </>
+        )}
+        {headerInBar ? (
+          <div ref={barSlot} className="flex min-w-0 flex-1" />
+        ) : (
+          <span className="flex-1" />
+        )}
+        {!compact && auth.me && <span className="text-sm text-muted-foreground">{auth.me.githubLogin}</span>}
         {!scoped && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -213,6 +239,21 @@ export function Workspace() {
             <TooltipContent>답변 모드 — 답을 기다리는 세션을 하나씩 보입니다</TooltipContent>
           </Tooltip>
         )}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant={compact ? 'secondary' : 'ghost'}
+              size="icon-sm"
+              aria-label="간단히 보기"
+              aria-pressed={compact}
+              data-testid="compact-toggle"
+              onClick={() => setCompact(!compact)}
+            >
+              {compact ? <Maximize2Icon /> : <Minimize2Icon />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>간단히 보기 — 위쪽 정보를 한 줄로 줄여 터미널을 넓힙니다</TooltipContent>
+        </Tooltip>
         <AgentsButton onClick={() => setAgentsOpen(true)} />
         {openBlankWindow && (
           <Tooltip>
@@ -239,11 +280,16 @@ export function Workspace() {
           <TooltipContent>설정</TooltipContent>
         </Tooltip>
         {/* 로그인·로그아웃은 호스트 PC 에서 한다 */}
-        {isHost && (
-          <Button variant="ghost" size="sm" onClick={() => void auth.logout()}>
-            <LogOutIcon /> 로그아웃
-          </Button>
-        )}
+        {isHost &&
+          (compact ? (
+            <Button variant="ghost" size="icon-sm" aria-label="로그아웃" title="로그아웃" onClick={() => void auth.logout()}>
+              <LogOutIcon />
+            </Button>
+          ) : (
+            <Button variant="ghost" size="sm" onClick={() => void auth.logout()}>
+              <LogOutIcon /> 로그아웃
+            </Button>
+          ))}
       </header>
 
       {notice && (
@@ -272,7 +318,8 @@ export function Workspace() {
               {/* 연결 전에는 HostScope 가 이 PC 로 바뀌어 id 가 맞지 않고 [다시 열기] 가 이 PC 에서 연다 — 연결 상태를 대신 보인다 */}
               {issueHost.ready ? (
                 <>
-                  <IssueHeader target={target} state={openState} />
+                  {!headerInBar && <div ref={mainSlot} className="contents" />}
+                  {createPortal(<IssueHeader target={target} state={openState} compact={headerInBar} />, issueHeaderHost)}
                   {/* key: 접힘 상태가 다른 이슈로 이어지지 않게 이슈마다 새로 마운트한다(CR-13) */}
                   <WorktreeSetupLog key={selectedId} target={target} />
                 </>
