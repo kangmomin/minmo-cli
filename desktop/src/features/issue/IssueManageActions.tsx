@@ -14,7 +14,8 @@ import { EditIssueDialog } from './EditIssueDialog'
 import { ASSIGN_OFF_TEXT, ASSIGN_ON_TEXT, useAssignMe, useIssueManageInfo, useIssueMutations } from './useIssueManage'
 import type { ManagedTarget } from './useIssueManage'
 
-export function IssueManageActions({ target }: { target: ManagedTarget }) {
+/** compact: 머리줄이 상단 바에 들어간다 — 담당자 배지를 빼고 버튼은 아이콘만 보인다(이름은 aria-label·title) */
+export function IssueManageActions({ target, compact = false }: { target: ManagedTarget; compact?: boolean }) {
   const info = useIssueManageInfo(target)
   const { closeTask } = useIssueMutations(target)
   const [editOpen, setEditOpen] = useState(false)
@@ -42,20 +43,24 @@ export function IssueManageActions({ target }: { target: ManagedTarget }) {
       setAssigning(false)
     }
   }
+  const iconOnly = (label: string) => (compact ? { size: 'icon-sm' as const, 'aria-label': label, title: label } : { size: 'sm' as const })
+  const text = (label: string) => (compact ? null : ` ${label}`)
+  const assignText = assignedToMe ? ASSIGN_OFF_TEXT : ASSIGN_ON_TEXT
   return (
     <>
-      <AssigneeBadge assignees={info.assignees} me={assign.me} full className={cn('max-w-64', shrinkBadge)} />
+      {!compact && <AssigneeBadge assignees={info.assignees} me={assign.me} full className={cn('max-w-64', shrinkBadge)} />}
       {state === 'closed' && (
         <Badge variant="secondary" data-testid="issue-closed-badge">
           닫힘
         </Badge>
       )}
-      <Button ref={editRef} size="sm" variant="ghost" {...blocked} onClick={() => setEditOpen(true)}>
-        <PencilIcon /> {noun} 수정
+      <Button ref={editRef} {...iconOnly(`${noun} 수정`)} variant="ghost" {...blocked} onClick={() => setEditOpen(true)}>
+        <PencilIcon />
+        {text(`${noun} 수정`)}
       </Button>
       {state === 'open' && (
         <Button
-          size="sm"
+          {...iconOnly(`${noun} 닫기`)}
           variant="ghost"
           {...blocked}
           onClick={() => {
@@ -65,22 +70,24 @@ export function IssueManageActions({ target }: { target: ManagedTarget }) {
             editRef.current?.focus()
           }}
         >
-          <CircleCheckIcon /> {noun} 닫기
+          <CircleCheckIcon />
+          {text(`${noun} 닫기`)}
         </Button>
       )}
       {/* 트리 행의 우클릭 메뉴와 같은 동작 — 우클릭 메뉴는 키보드로 열 수 없다(AX-01) */}
       {info.kind === 'github' && (
-        <Button size="sm" variant="ghost" disabled={assign.me === null || assigning} onClick={() => void toggleAssign()}>
-          {assignedToMe ? <UserMinusIcon /> : <UserPlusIcon />} {assignedToMe ? ASSIGN_OFF_TEXT : ASSIGN_ON_TEXT}
+        <Button {...iconOnly(assignText)} variant="ghost" disabled={assign.me === null || assigning} onClick={() => void toggleAssign()}>
+          {assignedToMe ? <UserMinusIcon /> : <UserPlusIcon />}
+          {text(assignText)}
         </Button>
       )}
       {assignError && (
-        <span role="alert" className="text-xs text-destructive">
+        <span role="alert" className={cn('text-xs text-destructive', compact && 'max-w-48 truncate')} title={compact ? assignError : undefined}>
           {assignError}
         </span>
       )}
       {info.publishing && (
-        <span id={blockedId} className="text-xs text-muted-foreground">
+        <span id={blockedId} className={cn('text-xs text-muted-foreground', compact && 'max-w-48 truncate')}>
           GitHub 에 올리는 중에는 바꿀 수 없음
         </span>
       )}

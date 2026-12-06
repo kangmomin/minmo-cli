@@ -60,6 +60,7 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
   const where = useWhere(current, issueId)
   const canAnswer = ready && hasTerminal
   const canSkip = waiting.some((r) => r.paneId !== paneId)
+  const compact = useUiStore((s) => s.compact)
 
   function answer() {
     // Why: 터미널이 없으면 누름이 focusRequest 로 남아, 나중에 열린 터미널이 사용자 모르게 포커스를 가져간다.
@@ -69,6 +70,74 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
   }
   const answerKeys = useKeyUpPress(answer)
   const urgentKeys = useKeyUpPress(() => queue.seeUrgent())
+
+  // Why: 터미널을 넓히는 한 줄 바 — 제목·어디(whereId)·버튼의 id 와 설명 연결은 기본 보기와 같게 둔다(포커스 복귀·터미널 설명이 쓴다)
+  if (compact) {
+    return (
+      <section aria-labelledby={ids.heading} data-answer-summary data-testid="answer-summary" data-compact className="shrink-0 border-b">
+        <div className="flex min-w-0 items-center gap-x-3 overflow-hidden whitespace-nowrap px-3 py-1 text-xs">
+          <h2 ref={headingRef} id={ids.heading} tabIndex={-1} data-answer-heading aria-describedby={whereId} className="sr-only focus:not-sr-only focus:rounded-sm focus:font-semibold focus:outline-none focus:ring-2 focus:ring-ring">
+            세션 요약
+          </h2>
+          {current ? <StatusLine row={current} /> : <span className="text-muted-foreground">에이전트 없음</span>}
+          <span id={whereId} className="min-w-0 flex-1 truncate" title={current?.label || undefined}>
+            {where}
+          </span>
+          <span className="shrink-0">대기 {waiting.length}개</span>
+          {urgent.length > 0 && (
+            <span id={ids.urgent} className="shrink-0 text-amber-700 dark:text-amber-400">
+              급한 세션 {urgent.length}개
+            </span>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            data-testid="answer-focus-terminal"
+            aria-disabled={!canAnswer || undefined}
+            aria-describedby={canAnswer ? whereId : `${ids.answer} ${whereId}`}
+            className="h-7 shrink-0 px-2 aria-disabled:cursor-not-allowed"
+            {...answerKeys}
+          >
+            답하기
+          </Button>
+          {!canAnswer && (
+            <span id={ids.answer} className="sr-only">
+              {ready ? '터미널이 아직 열리지 않았습니다' : '터미널을 여는 중입니다'}
+            </span>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0 px-2 aria-disabled:cursor-not-allowed"
+            data-testid="answer-skip"
+            aria-disabled={!canSkip || undefined}
+            aria-describedby={canSkip ? undefined : ids.skip}
+            onKeyDown={(e) => {
+              if (e.repeat && isPressKey(e)) e.preventDefault()
+            }}
+            onClick={() => queue.skip()}
+          >
+            건너뛰기
+          </Button>
+          {!canSkip && (
+            <span id={ids.skip} className="sr-only">
+              다음 기다리는 세션이 없습니다
+            </span>
+          )}
+          <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 px-2" onClick={onNewSession}>
+            새 세션
+          </Button>
+          {urgent.length > 0 && (
+            <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 px-2" aria-describedby={ids.urgent} {...urgentKeys}>
+              급한 세션 보기
+            </Button>
+          )}
+        </div>
+      </section>
+    )
+  }
 
   return (
     <section aria-labelledby={ids.heading} data-answer-summary data-testid="answer-summary" className="h-40 shrink-0 border-b max-md:h-24">

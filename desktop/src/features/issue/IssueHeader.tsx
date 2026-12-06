@@ -19,9 +19,11 @@ import { useIssueActions } from './useWorktree'
 export interface IssueHeaderProps {
   target: IssueTarget
   state: IssueOpenState | undefined
+  /** 상단 바 안에 한 줄로 들어간다 — 저장소 이름·경로를 빼고 버튼은 아이콘만 보인다 */
+  compact?: boolean
 }
 
-export function IssueHeader({ target, state }: IssueHeaderProps) {
+export function IssueHeader({ target, state, compact = false }: IssueHeaderProps) {
   const actions = useIssueActions()
   const host = useHost()
   const [localOpen, setLocalOpen] = useState(false)
@@ -42,8 +44,13 @@ export function IssueHeader({ target, state }: IssueHeaderProps) {
       setLaunchOpen(true)
     }
   }, [launchRequest, issueId, phase])
+  const iconOnly = (label: string) => (compact ? { size: 'icon-sm' as const, 'aria-label': label, title: label } : { size: 'sm' as const })
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2" data-testid="issue-header">
+    <div
+      className={compact ? 'flex min-w-0 flex-1 items-center gap-x-2 overflow-x-auto [scrollbar-width:none]' : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2'}
+      data-testid="issue-header"
+      data-compact={compact || undefined}
+    >
       {host.alias !== null && (
         <Badge variant="outline" data-testid="issue-host" title={`원격 호스트 ${host.alias} 의 worktree`}>
           <ServerIcon />
@@ -55,7 +62,7 @@ export function IssueHeader({ target, state }: IssueHeaderProps) {
           <HomeIcon aria-hidden className="size-4" />
           기본
         </span>
-      ) : (
+      ) : compact ? null : (
         <span className="text-sm text-muted-foreground" title={repoFullName}>
           {repoLabel}
         </span>
@@ -67,12 +74,12 @@ export function IssueHeader({ target, state }: IssueHeaderProps) {
         </span>
       ) : (
         <>
-          <span className="min-w-0 truncate font-medium">
+          <span className="min-w-0 truncate font-medium" title={compact ? `${repoLabel} #${target.number} ${target.title}` : undefined}>
             #{target.number} {target.title}
           </span>
           <TakerHeaderStatus key={issueId} issueId={issueId} />
           {/* worktree 준비 상태와 관계없이 둔다 — 열기에 실패한 이슈도 고치거나 닫을 수 있게(#64) */}
-          <IssueManageActions key={issueId} target={{ ...target, number: target.number }} />
+          <IssueManageActions key={issueId} target={{ ...target, number: target.number }} compact={compact} />
         </>
       )}
       {state?.phase === 'ready' && (
@@ -83,22 +90,26 @@ export function IssueHeader({ target, state }: IssueHeaderProps) {
               {state.branch}
             </Badge>
           )}
-          <span className="min-w-0 truncate font-mono text-xs text-muted-foreground max-md:hidden" title={state.path}>
-            {state.path}
-          </span>
+          {!compact && (
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground max-md:hidden" title={state.path}>
+              {state.path}
+            </span>
+          )}
           {state.pathChanged && (
             <Badge variant="outline" className="border-amber-500 text-amber-700 dark:text-amber-400">
               경로 변경됨
             </Badge>
           )}
-          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setLaunchOpen(true)}>
-            <BotIcon /> 에이전트 실행
+          <Button {...iconOnly('에이전트 실행')} variant="ghost" className="ml-auto" onClick={() => setLaunchOpen(true)}>
+            <BotIcon />
+            {!compact && ' 에이전트 실행'}
           </Button>
           <LaunchAgentDialog issueId={issueId} target={target} open={launchOpen} onOpenChange={setLaunchOpen} />
           {!isDefault && (
             <>
-              <Button size="sm" variant="ghost" onClick={() => setLocalOpen(true)}>
-                <FileKeyIcon /> 로컬 파일
+              <Button {...iconOnly('로컬 파일')} variant="ghost" onClick={() => setLocalOpen(true)}>
+                <FileKeyIcon />
+                {!compact && ' 로컬 파일'}
               </Button>
               <LocalFilesDialog target={target} worktreePath={state.path} open={localOpen} onOpenChange={setLocalOpen} />
             </>
@@ -107,7 +118,7 @@ export function IssueHeader({ target, state }: IssueHeaderProps) {
       )}
       {state?.phase === 'opening' && (
         <span className="flex items-center gap-1 text-xs text-muted-foreground">
-          <Loader2Icon className="size-3.5 animate-spin" /> worktree 준비 중…
+          <Loader2Icon className="size-3.5 animate-spin" /> {compact ? '준비 중…' : 'worktree 준비 중…'}
         </span>
       )}
       {state?.phase === 'error' && (
