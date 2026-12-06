@@ -162,7 +162,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   window.history.replaceState(null, '', '/')
-  useUiStore.setState({ viewMode: 'normal' })
+  useUiStore.setState({ viewMode: 'normal', compact: false })
 })
 
 describe('상단 바 토글(AC-01)', () => {
@@ -663,5 +663,63 @@ describe('Jev 판정(AC-10 · EC-11)', () => {
     await remote.user.click(toggle())
     expect(summary()).toBeInTheDocument()
     expect(screen.queryByTestId('jev-verdict')).toBeNull()
+  })
+})
+
+describe('간단히 보기(compact)', () => {
+  const compactToggle = () => screen.getByRole('button', { name: '간단히 보기' })
+
+  it('기본 보기: 이슈 머리줄을 상단 바 한 줄에 넣고, minmo·로그인 이름·경로·저장소 이름을 숨긴다 — 버튼은 아이콘만(이름은 그대로)', async () => {
+    world()
+    const { user } = renderApp()
+    const header = screen.getByRole('banner')
+    expect(compactToggle()).toHaveAttribute('aria-pressed', 'false')
+    expect(within(header).queryByTestId('issue-header')).toBeNull()
+    expect(header).toHaveTextContent('minmo')
+    expect(header).toHaveTextContent('octocat')
+    // 켜고 꺼도 머리줄을 다시 마운트하지 않는다(이 화면에서 닫은 기록 같은 상태를 지킨다)
+    const before = screen.getByTestId('issue-header')
+    await user.click(compactToggle())
+    expect(screen.getByTestId('issue-header')).toBe(before)
+    expect(compactToggle()).toHaveAttribute('aria-pressed', 'true')
+    expect(useUiStore.getState().compact).toBe(true)
+    expect(screen.getAllByTestId('issue-header')).toHaveLength(1)
+    const bar = within(header).getByTestId('issue-header')
+    expect(header).not.toHaveTextContent('minmo')
+    expect(header).not.toHaveTextContent('octocat')
+    expect(bar).toHaveTextContent('#1 로그인')
+    expect(bar).toHaveTextContent('issue/1')
+    expect(bar).not.toHaveTextContent('/w/1')
+    expect(bar).not.toHaveTextContent('acme/app')
+    expect(within(bar).getByRole('button', { name: '에이전트 실행' })).not.toHaveTextContent('에이전트 실행')
+    expect(within(header).getByRole('button', { name: '로그아웃' })).not.toHaveTextContent('로그아웃')
+    await user.click(compactToggle())
+    expect(within(header).queryByTestId('issue-header')).toBeNull()
+    expect(screen.getByTestId('issue-header')).toBe(before)
+    expect(before).toHaveTextContent('/w/1')
+  })
+
+  it('답변 모드: 요약을 한 줄 바로 — Claude 답·무엇·안내 문구를 빼고, 제목·어디·답하기·건너뛰기는 그대로 동작한다', async () => {
+    world({ agents: [done(A1, 65_000, { label: '로그인 버그 수정' }), done(B1, 30_000)] })
+    useUiStore.setState({ compact: true })
+    const { user } = renderApp()
+    await user.click(toggle())
+    const card = summary()
+    expect(card).toHaveAttribute('data-compact')
+    expect(screen.getByRole('region', { name: '세션 요약' })).toBe(card)
+    expect(card).toHaveTextContent('#1 로그인')
+    expect(card).toHaveTextContent(/대기 \d+개/)
+    expect(card).not.toHaveTextContent('답을 보내면 2초 뒤')
+    expect(card).not.toHaveTextContent('무엇')
+    expect(within(card).queryByText(/기록$/)).toBeNull()
+    expect(screen.getByTestId('answer-focus-terminal')).toHaveAccessibleDescription(/#1 로그인/)
+    await user.click(screen.getByTestId('answer-skip'))
+    expect(useUiStore.getState().selectedIssueId).toBe(B)
+  })
+
+  it('저장 값이 boolean 이 아니면 무시한다', () => {
+    const merge = useUiStore.persist.getOptions().merge!
+    expect(merge({ compact: 'true' }, { ...useUiStore.getState(), compact: false }).compact).toBe(false)
+    expect(merge({ compact: true }, { ...useUiStore.getState(), compact: false }).compact).toBe(true)
   })
 })
