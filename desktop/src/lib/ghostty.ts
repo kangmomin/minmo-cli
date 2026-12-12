@@ -70,6 +70,6 @@ export const GHOSTTY_UI = {
   comment: '#9299a5',
   accent: blue,
   /** 오류 글자 — 팔레트 빨강(#cc6666)을 배경 위에서 읽히도록 밝힌 값 */
-  error: '#e27878',
+  error: '#ff9b9b',
   accentForeground: black,
 } as const

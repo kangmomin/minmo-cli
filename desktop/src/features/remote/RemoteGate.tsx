@@ -34,7 +34,7 @@ export function RemoteGate({ children, origin = window.location.origin }: { chil
   const [busy, setBusy] = useState(false)
   const [code, setCode] = useState('')
   const [name, setName] = useState(defaultDeviceName)
-  const [waiting, setWaiting] = useState(false)
+  const [waiting, setWaiting] = useState<'retry' | 'slow' | null>(null)
   const retry = useRef<(() => void) | null>(null)
   // 토큰이 바뀌면(등록 직후) 다시 붙는다
   const [token, setToken] = useState(() => {
@@ -70,14 +70,17 @@ export function RemoteGate({ children, origin = window.location.origin }: { chil
           setTauri(createRemoteTauri(conn))
         }
         setPhase('ready')
-        setWaiting(false)
+        setWaiting(null)
       },
       lost() {
         setPhase(proxy ? 'lost' : 'connecting')
-        setWaiting(true)
+        setWaiting('retry')
+      },
+      slow() {
+        setWaiting('slow')
       },
       retrying() {
-        setWaiting(false)
+        setWaiting(null)
       },
       rejected() {
         const stored = storedDeviceToken()
@@ -137,7 +140,10 @@ export function RemoteGate({ children, origin = window.location.origin }: { chil
     <main className="flex h-full items-center justify-center p-6">
       {phase === 'connecting' ? (
         <div role="status" className="flex flex-col items-center gap-3">
-          <p className="text-sm text-muted-foreground">{waiting ? '호스트에 연결할 수 없습니다. 잠시 후 다시 시도합니다.' : '호스트에 연결하는 중…'}</p>
+          <h1 className="sr-only">minmo 원격 접속</h1>
+          <p className="text-sm text-muted-foreground">
+            {waiting === 'retry' ? '호스트에 연결할 수 없습니다. 잠시 후 다시 시도합니다.' : waiting === 'slow' ? '호스트의 응답을 기다리는 중…' : '호스트에 연결하는 중…'}
+          </p>
           {reconnect}
         </div>
       ) : (

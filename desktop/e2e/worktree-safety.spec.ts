@@ -23,6 +23,31 @@ async function openIssue(page: Page, settings: Record<string, string> = {}) {
   return row
 }
 
+test('기본 보기와 간단히 보기에서 작업 공간 제목을 유지하고 삭제 버튼의 글자를 읽을 수 있다', async ({ page }) => {
+  const row = await openIssue(page)
+  const title = page.getByRole('heading', { level: 1, name: 'minmo 작업 공간' })
+  await expect(title).toHaveCount(1)
+  await page.getByTestId('compact-toggle').click()
+  await expect(title).toHaveCount(1)
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'worktree 삭제' }).click()
+  const button = page.getByRole('dialog', { name: 'worktree 삭제' }).getByRole('button', { name: '삭제', exact: true })
+  const contrast = await button.evaluate((el) => {
+    const ctx = document.createElement('canvas').getContext('2d')!
+    const lum = (color: string) => {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 1, 1)
+      const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (c) => c / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const style = getComputedStyle(el)
+    const [hi, lo] = [lum(style.backgroundColor), lum(style.color)].sort((a, b) => b - a)
+    return (hi + 0.05) / (lo + 0.05)
+  })
+  expect(contrast).toBeGreaterThanOrEqual(4.5)
+})
+
 test('저장 안 한 파일이 있으면 삭제 전에 목록과 선택지를 표시하고 저장 후에도 폴더를 유지한다', async ({ page }) => {
   const other = await page.context().newPage()
   const row = await openIssue(page)

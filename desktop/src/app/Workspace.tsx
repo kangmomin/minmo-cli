@@ -200,6 +200,8 @@ export function Workspace() {
     return { context, preview: selectedPreview }
   }
 
+  const workspaceName = answer ? '답변 모드' : '작업 공간'
+
   // 사이드바·설정은 고른 호스트 기준, 오른쪽 이슈 패널은 그 이슈가 있는 호스트 기준이다
   // (사이드바에서 다른 호스트를 보는 동안에도 열어 둔 이슈와 터미널은 그대로 쓴다)
   return (
@@ -210,12 +212,10 @@ export function Workspace() {
         <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={showTree ? '작업 화면 보기' : answer ? '세션 목록 보기' : '이슈 목록 보기'} aria-pressed={showTree} onClick={() => setShowTree((v) => !v)}>
           <ListTreeIcon />
         </Button>
-        {!compact && (
-          <>
-            <span className="font-semibold">minmo</span>
-            <AppVersion />
-          </>
-        )}
+        <h1 className={compact ? 'sr-only' : 'font-semibold'} aria-label={`minmo ${workspaceName}`}>
+          {compact ? workspaceName : 'minmo'}
+        </h1>
+        {!compact && <AppVersion />}
         {headerInBar ? (
           <div ref={barSlot} className="flex min-w-0 flex-1" />
         ) : (

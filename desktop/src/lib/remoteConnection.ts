@@ -6,6 +6,7 @@ type Pending = { resolve(v: unknown): void; reject(e: Error): void }
 type WsLike = Pick<WebSocket, 'send' | 'close'> & { onopen: unknown; onmessage: unknown; onclose: unknown; onerror: unknown }
 
 const CONNECT_MS = 10_000
+const SLOW_CONNECT_MS = 2_000
 const PROBE_INTERVAL_MS = 10_000
 const PROBE_TIMEOUT_MS = 5_000
 const RESYNC_INTERVAL_MS = 1_000
@@ -124,6 +125,8 @@ export class RemoteConnection {
         const p = this.pending.get(msg.id)
         if (!p) return
         this.lastAck = Date.now()
+        // Why: 확인 요청 뒤에 보낸 호출의 응답도 왕복이 된 증거다. 복귀 직전의 늦은 응답은 제외한다.
+        if (this.probeId !== undefined && msg.id > this.probeId) this.probeId = undefined
         this.pending.delete(msg.id)
         if (msg.ok === true) p.resolve(msg.value)
         else p.reject(new Error(typeof msg.error === 'string' ? msg.error : '호출에 실패했습니다'))
@@ -143,8 +146,8 @@ export class RemoteConnection {
     else this.timer = setTimeout(this.check, PROBE_INTERVAL_MS - elapsed)
   }
 
-  probe() {
-    if (this.link !== 'open' || this.probeId !== undefined) return
+  probe(replace = false) {
+    if (this.link !== 'open' || (!replace && this.probeId !== undefined)) return
     clearTimeout(this.timer)
     this.timer = setTimeout(this.check, PROBE_TIMEOUT_MS)
     this.probeId = ++this.seq
@@ -200,11 +203,15 @@ export class RemoteConnection {
   }
 }
 
-type Watch = { opened(): void; lost(): void; rejected(): void; retrying?(): void }
+type Watch = { opened(): void; lost(): void; rejected(): void; retrying?(): void; slow?(): void }
 
 export function maintainConnection(conn: RemoteConnection, watch: Watch, maxDelay = 8_000) {
   let stopped = false
   let retry: ReturnType<typeof setTimeout> | undefined
+  let slowTimer: ReturnType<typeof setTimeout> | undefined
+  let slow = false
+  let replacing = false
+  let offline = navigator.onLine === false
   let attempt = 0
   let lastWake = -Infinity
   function start() {
@@ -216,10 +223,13 @@ export function maintainConnection(conn: RemoteConnection, watch: Watch, maxDela
 
   const unlisten = conn.onLink((link) => {
     if (stopped) return
+    clearTimeout(slowTimer)
+    slow = false
     if (link === 'rejected') {
       stopped = true
       watch.rejected()
     } else if (link === 'closed') {
+      if (replacing) return
       // Why: 여러 기기가 동시에 복귀할 때 호스트에 요청이 몰리지 않게 대기 시간을 조금씩 달리한다.
       const delay = Math.min(maxDelay, 750 * 2 ** Math.min(attempt++, 6))
       retry = setTimeout(start, Math.round(delay * (0.75 + Math.random() * 0.25)))
@@ -228,20 +238,37 @@ export function maintainConnection(conn: RemoteConnection, watch: Watch, maxDela
       attempt = 0
       watch.opened()
     } else {
+      slowTimer = setTimeout(() => {
+        slow = true
+        watch.slow?.()
+      }, SLOW_CONNECT_MS)
       watch.retrying?.()
     }
   })
 
-  const retryNow = () => {
-    if (retry !== undefined) start()
-  }
-  const wake = () => {
+  function retryNow(networkRestored = false) {
     if (stopped) return
-    if (retry !== undefined) return retryNow()
+    if (retry !== undefined) return start()
+    if (conn.link !== 'connecting' || !(slow || networkRestored)) return
+    // Why: 인증을 기다리는 소켓이 이전 네트워크에 남을 수 있다. 이미 열린 세션은 유지한다.
+    replacing = true
+    conn.close()
+    replacing = false
+    start()
+  }
+  const wake = (event?: Event) => {
+    if (stopped) return
+    const restored = event?.type === 'online' && offline
+    if (event?.type === 'online' || event?.type === 'offline') offline = event.type === 'offline'
+    if (retry !== undefined) return start()
+    if (conn.link === 'connecting') {
+      if (event?.type === 'online') retryNow(restored)
+      return
+    }
     const now = Date.now()
-    if (now >= lastWake && now - lastWake < 1000) return
+    if (!restored && now >= lastWake && now - lastWake < 1000) return
     lastWake = now
-    conn.probe()
+    conn.probe(restored)
   }
   const visible = () => {
     if (document.visibilityState === 'visible') wake()
@@ -252,10 +279,11 @@ export function maintainConnection(conn: RemoteConnection, watch: Watch, maxDela
   document.addEventListener('visibilitychange', visible)
   start()
   return {
-    retryNow,
+    retryNow: () => retryNow(),
     stop() {
       stopped = true
       clearTimeout(retry)
+      clearTimeout(slowTimer)
       for (const event of events) window.removeEventListener(event, wake)
       document.removeEventListener('visibilitychange', visible)
       unlisten()
