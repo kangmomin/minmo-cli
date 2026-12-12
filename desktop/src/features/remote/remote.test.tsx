@@ -155,6 +155,70 @@ describe('원격 연결 복구', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('열리는 도중 네트워크가 바뀌면 즉시 다시 연결하고 이전 소켓의 인증 답변은 무시한다', async () => {
+    const { sockets, conn, watch, control } = setup()
+    const first = sockets[0]
+    first.open()
+    const late = first.onmessage!
+    window.dispatchEvent(new Event('offline'))
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('focus'))
+    expect(first.closed).toBe(true)
+    expect(sockets).toHaveLength(2)
+    late({ data: JSON.stringify({ auth: false }) })
+    expect(watch.rejected).not.toHaveBeenCalled()
+    sockets[1].receive({ auth: true })
+    expect(conn.link).toBe('open')
+    expect(watch.opened).toHaveBeenCalledOnce()
+    expect(watch.lost).not.toHaveBeenCalled()
+    control.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('느린 연결 시도만 수동·온라인 복귀로 교체한다. 포커스는 인증 대기를 방해하지 않는다', async () => {
+    const { sockets, conn, control } = setup()
+    control.retryNow()
+    expect(sockets).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    window.dispatchEvent(new Event('focus'))
+    expect(sockets).toHaveLength(1)
+    control.retryNow()
+    control.retryNow()
+    expect(sockets).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(2000)
+    window.dispatchEvent(new Event('online'))
+    expect(sockets).toHaveLength(3)
+    sockets[2].receive({ auth: true })
+    control.retryNow()
+    expect(sockets).toHaveLength(3)
+    expect(conn.link).toBe('open')
+    control.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('네트워크 복귀 후의 정상 응답은 끊긴 동안 유실된 확인 요청을 대신한다', async () => {
+    const { sockets, conn, control, watch } = setup()
+    const ws = sockets[0]
+    ws.receive({ auth: true })
+    window.dispatchEvent(new Event('offline'))
+    const oldPing = ws.sent.at(-1)!
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('focus'))
+    expect(ws.sent.filter((m) => m.method === 'ping')).toHaveLength(2)
+    const call = conn.call('ptyList', [])
+    ws.receive({ id: ws.sent.at(-1)!.id, ok: true, value: [] })
+    await expect(call).resolves.toEqual([])
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(conn.link).toBe('open')
+    expect(watch.lost).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(4000)
+    ws.receive({ id: oldPing.id, ok: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(watch.lost).toHaveBeenCalledOnce()
+    control.stop()
+  })
+
   it('데이터가 와도 왕복 확인이 없으면 끊고 대기 호출을 한 번만 실패시킨다. 이전 소켓의 이벤트와 늦은 응답은 버린다', async () => {
     const { conn, sockets, watch, control } = setup()
     const listen = vi.fn()
@@ -269,10 +333,14 @@ describe('원격 연결 복구', () => {
     storeDeviceToken('saved')
     const view = render(<RemoteGate origin="http://host"><textarea aria-label="초안" /></RemoteGate>)
     const first = sockets.at(-1)!
+    act(() => vi.advanceTimersByTime(2000))
+    expect(screen.getByRole('status')).toHaveTextContent('응답을 기다리는 중')
+    expect(screen.getByRole('button', { name: '지금 다시 연결' })).toBeEnabled()
     act(() => {
       first.open()
       first.receive({ auth: true, instance: '1' })
     })
+    expect(screen.queryByRole('button', { name: '지금 다시 연결' })).toBeNull()
     const input = screen.getByLabelText('초안')
     fireEvent.change(input, { target: { value: '복원할 원문' } })
     const proxy = globalThis.fetch
@@ -280,7 +348,13 @@ describe('원격 연결 복구', () => {
     act(() => first.close())
     expect(localStorage.getItem('minmo-device-token')).toBe('saved')
     fireEvent.click(screen.getByRole('button', { name: '지금 다시 연결' }))
+    const slow = sockets.at(-1)!
+    expect(screen.queryByRole('button', { name: '지금 다시 연결' })).toBeNull()
+    act(() => vi.advanceTimersByTime(2000))
+    fireEvent.click(screen.getByRole('button', { name: '지금 다시 연결' }))
     const next = sockets.at(-1)!
+    expect(slow.closed).toBe(true)
+    expect(next).not.toBe(slow)
     expect(next).not.toBe(first)
     act(() => {
       next.open()
