@@ -12,7 +12,7 @@ import type { TauriApi } from '../../lib/tauri'
 import { ownsAppTasks } from '../../lib/windowScope'
 import { usePairStore } from '../../store/pairSync'
 import { splitFullName, useReposStore } from '../../store/repos'
-import { planSync, unionRepos } from '../remote/peerSync'
+import { checkSyncPlan, planSync, unionRepos } from '../remote/peerSync'
 
 export const PAIR_SYNC_INTERVAL_MS = 60_000
 const LAST_SYNC_KEY = 'minmo-pair-sync'
@@ -64,6 +64,7 @@ export async function pairSyncOnce(d: PairSyncDeps): Promise<{ moved: number; co
     const mine = await d.api.syncExport()
 
     const plan = planSync(mine, theirs, readLast(d.pairId), { mine: d.myName, theirs: '다른 PC' })
+    checkSyncPlan(plan)
     if (count(plan.toMine) > 0) {
       const r = await d.api.syncImport(plan.toMine)
       if (r.skipped > 0) {

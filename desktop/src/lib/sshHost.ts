@@ -28,6 +28,7 @@ export type HostOps = Pick<
   | 'createDir'
   | 'renamePath'
   | 'removePath'
+  | 'cleanupLegacyE2e'
   | 'scriptRun'
   | 'scriptCancel'
   | 'ptyKillByCwd'
@@ -231,6 +232,14 @@ nolink "$1" "$(dirname -- "$2")" && nolink "$1" "$3" || { ${LINK_ERR}; }
 if [ -e "$t" ] || [ -L "$t" ]; then echo "file_exists: 같은 이름이 이미 있습니다" >&2; exit 1; fi
 mkdir -p -- "$(dirname -- "$t")" && mv -- "$s" "$t"`
 
+/** Why: 결과 디렉터리만 비운다. 일반 파일을 인자로 받을 수 있는 재귀 삭제는 사용하지 않는다. */
+const CLEAN_LEGACY_E2E = `[ ! -L "$1" ] && [ ! -L "$1/.minmo" ] && [ -d "$1/.minmo" ] || exit 0
+cd "$1/.minmo" || exit 1
+if [ -d e2e ] && [ ! -L e2e ]; then
+  (cd ./e2e && find . -mindepth 1 -depth -delete) && rmdir e2e || exit 1
+fi
+rmdir "$1/.minmo" 2>/dev/null || :`
+
 /** 파일·폴더(하위 포함) 삭제. 링크는 링크만 지운다 */
 const REMOVE_PATH = `${NOLINK}
 nolink "$1" "$(dirname -- "$2")" || { ${LINK_ERR}; }
@@ -385,6 +394,10 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
     renamePath: async (root, from, to) => {
       inRoot(root, from, to)
       must(await script(RENAME_PATH, [root, from, to]), '이름 바꾸기')
+    },
+    cleanupLegacyE2e: async (root) => {
+      assertRoot(root)
+      must(await script(CLEAN_LEGACY_E2E, [root]), '이전 결과 정리')
     },
     removePath: async (root, rel) => {
       inRoot(root, rel)

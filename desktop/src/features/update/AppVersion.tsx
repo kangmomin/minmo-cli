@@ -25,7 +25,7 @@ export function AppVersion() {
     <button
       type="button"
       data-testid="app-version-badge"
-      aria-label={`버전 ${version} — 업데이트 확인 열기`}
+      aria-label={`버전 v${version} — 업데이트 확인 열기`}
       title="버전 — 누르면 업데이트를 확인할 수 있는 설정을 엽니다"
       onClick={openServerSettings}
       className="rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

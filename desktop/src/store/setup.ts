@@ -31,6 +31,9 @@ export interface SetupState {
 /** 이슈별 로그 상한 2000줄 — 긴 npm ci 출력이 메모리를 잡아먹지 않도록 최근 것만 */
 export const MAX_LOG_LINES = 2000
 
+export const isCopyResult = (e: SetupLogEntry) =>
+  (e.step === 'localfiles' || e.step === 'ignored') && (e.status === 'ok' || e.status === 'error')
+
 // 이슈·clearLog 와 무관하게 앱 수명 동안 증가 — key 가 재사용되지 않는다
 let nextLogSeq = 0
 
@@ -52,7 +55,13 @@ export const useSetupStore = create<SetupState>()((set) => ({
     const entry: SetupLogEntry = { ...e, seq: ++nextLogSeq }
     set((s) => {
       const prev = s.logs[e.issueId] ?? []
-      const next = prev.length >= MAX_LOG_LINES ? [...prev.slice(prev.length - MAX_LOG_LINES + 1), entry] : [...prev, entry]
+      // Why: 긴 스크립트 출력에도 앞쪽의 복사 결과(보관 파일·무시된 파일)는 남긴다.
+      const next = [...prev, entry]
+      if (next.length > MAX_LOG_LINES) {
+        let drop = 0
+        while (drop < MAX_LOG_LINES - 1 && isCopyResult(next[drop])) drop++
+        next.splice(drop, 1)
+      }
       return { logs: { ...s.logs, [e.issueId]: next } }
     })
   },

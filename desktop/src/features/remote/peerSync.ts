@@ -37,7 +37,18 @@ const sameSetting = (a: SyncSetting, b: SyncSetting) => FIELDS.every((f) => (a[f
 const isDefaultGlobal = (s: SyncSetting) => s.scope === 'global' && FIELDS.every((f) => (s[f] ?? '') === DEFAULT_GLOBAL[f])
 const bytes = (s: string) => new TextEncoder().encode(s).length
 
-export type SyncPlan = { toMine: SyncDoc; toTheirs: SyncDoc; conflicts: number }
+export type SyncPlan = { toMine: SyncDoc; toTheirs: SyncDoc; conflicts: number; blocked?: string[] }
+
+/** Why: 페어링은 전체 사본을 올리므로 충돌 항목만 빼면 서버 쪽 원문을 잃는다. 두 경로 모두 쓰기 전에 검사한다. */
+export function checkSyncPlan(plan: SyncPlan) {
+  if (!plan.blocked?.length) return
+  const count = plan.blocked.length
+  const first = plan.blocked[0]
+  const more = count === 1 ? '' : ` 외 ${count - 1}건`
+  throw new Error(
+    `${first}${more}의 메모 충돌 사본을 합치면 1 MiB를 넘습니다. 양쪽 원문을 보존했습니다. 내용을 정리한 뒤 다시 동기화하세요.`,
+  )
+}
 
 /** 충돌 사본의 머리줄 — 누구의 언제 내용인지 */
 export function conflictHeader(name: string, atMs: number): string {
@@ -96,12 +107,17 @@ export function planSync(mine: SyncDoc, theirs: SyncDoc, lastSyncMs: number, nam
     // 밀린 쪽도 지난 동기화 뒤에 고친 것이면(둘 다 고쳤다) 그 내용을 버리지 않고 붙여 둔다
     const bothEdited = loser.updatedAtMs > lastSyncMs && loser.body.trim() !== '' && !winner.body.includes(loser.body)
     const merged = bothEdited ? winner.body + conflictHeader(loserName, loser.updatedAtMs) + loser.body : null
-    if (merged !== null && bytes(merged) <= MAX_NOTE_BYTES) {
+    if (merged !== null) {
+      plan.conflicts++
+      if (bytes(merged) > MAX_NOTE_BYTES) {
+        plan.blocked ??= []
+        plan.blocked.push(k)
+        continue
+      }
       // 합친 내용은 양쪽 어느 것과도 다르므로 둘 다에 넣는다(둘보다 새로운 시각으로)
       const both: SyncNote = { ...winner, body: merged, updatedAtMs: Math.max(m.updatedAtMs, t.updatedAtMs) + 1 }
       plan.toMine.notes.push(both)
       plan.toTheirs.notes.push(both)
-      plan.conflicts++
     } else if (mineWins) plan.toTheirs.notes.push({ ...m, updatedAtMs: after(m.updatedAtMs, t.updatedAtMs) })
     else plan.toMine.notes.push({ ...t, updatedAtMs: after(t.updatedAtMs, m.updatedAtMs) })
   }
@@ -165,6 +181,7 @@ export async function syncWithPeer(peer: Pick<Peer, 'id' | 'name'>, conn: Remote
   const startedAt = mine.nowMs ?? (deps.now ?? Date.now)()
   const myName = deps.myName ?? ((await deps.tauri?.deviceName().catch(() => '')) || '다른 PC')
   const plan = planSync(mine, shiftDoc(theirsRaw, -skew), lastSync()[peer.id] ?? 0, { mine: myName, theirs: peer.name })
+  checkSyncPlan(plan)
   let skipped = 0
   if (count(plan.toMine) > 0) {
     skipped += (await deps.api.syncImport(plan.toMine)).skipped

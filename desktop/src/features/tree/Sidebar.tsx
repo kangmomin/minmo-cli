@@ -177,12 +177,14 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
       </div>
       {/* 버튼이 여럿이라 좁은 사이드바에서 밀려 나가지 않게 줄바꿈을 허용한다 */}
       <div className="flex flex-wrap items-center gap-x-1 gap-y-1 border-b px-3 py-2">
-        <span className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">GitHub</span>
-        {source.data === 'rest' && (
-          <Badge variant="outline" title="gh CLI 가 없거나 인증되지 않아 서버 토큰으로 REST 를 호출합니다">
-            gh 미사용(REST)
-          </Badge>
-        )}
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">GitHub</span>
+          {source.data === 'rest' && (
+            <Badge variant="outline" title="gh CLI 가 없거나 인증되지 않아 서버 토큰으로 REST 를 호출합니다">
+              gh 미사용(REST)
+            </Badge>
+          )}
+        </div>
         <Button
           variant={filtering ? 'secondary' : 'ghost'}
           size="icon-sm"

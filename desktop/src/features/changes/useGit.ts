@@ -57,9 +57,13 @@ export interface GitOpsDeps {
 
 export interface GitOps {
   status(cwd: string): Promise<FileChange[]>
-  diff(cwd: string, path: string, opts?: { staged?: boolean }): Promise<string>
+  diff(
+    cwd: string,
+    path: string,
+    opts?: { staged?: boolean; unstaged?: boolean; added?: boolean; untracked?: boolean; renamedFrom?: string },
+  ): Promise<string>
   /** 선택 파일만 스테이징·커밋 (AC-09) */
-  commit(cwd: string, paths: string[], message: string): Promise<{ hash: string }>
+  commit(cwd: string, paths: string[], message: string, expectedBranch?: string): Promise<{ hash: string }>
   /** git push -u origin <branch>, force 금지 (AC-10, EC-12) */
   push(cwd: string, branch: string): Promise<void>
   unpushedCount(cwd: string): Promise<number>
@@ -70,7 +74,10 @@ export interface GitOps {
 /** git status --porcelain=v2 출력 파싱 (헤더 '#' 무시) */
 export function parsePorcelainV2(stdout: string): FileChange[] {
   const out: FileChange[] = []
-  for (const line of stdout.split(/\r?\n/)) {
+  const nul = stdout.includes('\0')
+  const rows = stdout.split(nul ? '\0' : /\r?\n/)
+  for (let i = 0; i < rows.length; i++) {
+    const line = rows[i]
     if (line === '' || line.startsWith('#')) continue
     if (line.startsWith('? ')) {
       out.push({ path: line.slice(2), xy: '??', staged: false, unstaged: false, untracked: true })
@@ -86,7 +93,11 @@ export function parsePorcelainV2(stdout: string): FileChange[] {
     const rest = parts.slice(fieldsBeforePath).join(' ')
     let path = rest
     let origPath: string | undefined
-    if (kind === '2') {
+    if (kind === '2' && nul) {
+      // Why: -z에서는 탭과 줄바꿈도 경로의 일부다. 다음 NUL 필드가 원래 이름이다.
+      origPath = rows[++i]
+      if (!origPath) throw new GitError('git_failed', { message: '이름 변경 전 경로가 없습니다' })
+    } else if (kind === '2') {
       const tab = rest.indexOf('\t')
       if (tab >= 0) {
         path = rest.slice(0, tab)
@@ -130,28 +141,69 @@ export function createGitOps(deps: GitOpsDeps): GitOps {
     return r
   }
 
+  async function status(cwd: string) {
+    const r = await gitOrThrow(cwd, ['status', '--porcelain=v2', '-z', '--untracked-files=all'])
+    return parsePorcelainV2(r.stdout)
+  }
+
+  /** Why: 캐시된 이슈 브랜치와 현재 체크아웃이 다르면 잘못된 대상에 커밋하거나 push하지 않는다. */
+  async function checkBranch(cwd: string, branch: string) {
+    const head = await git(cwd, ['symbolic-ref', '--quiet', 'HEAD'])
+    if (head.code !== 0 || head.stdout.trim() !== `refs/heads/${branch}`) {
+      throw new GitError('git_failed', { message: '현재 브랜치가 변경됐습니다. 이슈를 다시 열고 브랜치를 확인하세요.' })
+    }
+  }
+
   return {
-    async status(cwd) {
-      const r = await gitOrThrow(cwd, ['status', '--porcelain=v2', '--untracked-files=all'])
-      return parsePorcelainV2(r.stdout)
-    },
+    status,
 
     async diff(cwd, path, opts) {
-      const args = opts?.staged ? ['diff', '--cached', '--', path] : ['diff', '--', path]
-      const r = await gitOrThrow(cwd, args)
+      const literal = ['--literal-pathspecs', 'diff']
+      if (opts?.untracked || (opts?.added && opts.unstaged)) {
+        // Why: HEAD가 없는 첫 커밋도 지원한다. --no-index는 차이가 있으면 1로 끝난다.
+        const r = await git(cwd, [...literal, '--no-index', '--', '/dev/null', path])
+        if (r.code !== 0 && r.code !== 1) throw new GitError('git_failed', { message: r.stderr.trim() || '새 파일 비교 실패' })
+        return r.stdout
+      }
+      const compared = opts?.staged && !opts.unstaged ? '--cached' : 'HEAD'
+      const paths = opts?.renamedFrom ? [opts.renamedFrom, path] : [path]
+      const r = await gitOrThrow(cwd, [...literal, compared, '--', ...paths])
       return r.stdout
     },
 
-    async commit(cwd, paths, message) {
+    async commit(cwd, paths, message, expectedBranch) {
       if (paths.length === 0) throw new GitError('nothing_selected', { message: '커밋할 파일을 선택하세요' })
-      // 선택 파일만 인덱스에 올리고, pathspec 으로 커밋 범위를 한정한다(이미 스테이징된 다른 파일 제외)
-      await gitOrThrow(cwd, ['add', '--', ...paths])
-      await gitOrThrow(cwd, ['commit', '-m', message, '--', ...paths])
+      const current = await status(cwd)
+      const changes = new Map<string, FileChange | null>()
+      for (const c of current) changes.set(c.path, changes.has(c.path) ? null : c)
+      const selected = new Set(paths)
+      const add = new Set<string>()
+      const commit = new Set<string>()
+      // Why: 이름 변경은 옛 파일 삭제도 커밋한다. 복사의 원본과 선택하지 않은 인덱스 변경은 그대로 둔다.
+      for (const path of selected) {
+        const c = changes.get(path)
+        if (!c) {
+          throw new GitError('git_failed', { message: `${path} 상태가 달라졌습니다. 새로고침 후 다시 선택하세요.` })
+        }
+        if (c.origPath && c.xy.includes('R')) {
+          if (changes.has(c.origPath) && !selected.has(c.origPath)) {
+            throw new GitError('git_failed', { message: `이전 경로 ${c.origPath}에 새 파일이 있습니다. 변경 내용을 확인하세요.` })
+          }
+          commit.add(c.origPath)
+        }
+        if (c.untracked || c.unstaged) add.add(path)
+        commit.add(path)
+      }
+      if (expectedBranch) await checkBranch(cwd, expectedBranch)
+      // Why: --만으로는 대괄호 등이 패턴으로 해석된다. 이미 스테이징된 삭제 경로는 add할 수 없다.
+      if (add.size > 0) await gitOrThrow(cwd, ['--literal-pathspecs', 'add', '--', ...add])
+      await gitOrThrow(cwd, ['--literal-pathspecs', 'commit', '--only', '-m', message, '--', ...commit])
       const head = await gitOrThrow(cwd, ['rev-parse', 'HEAD'])
       return { hash: head.stdout.trim() }
     },
 
     async push(cwd, branch) {
+      await checkBranch(cwd, branch)
       // force 금지, 자동 재시도 없음 (EC-12)
       const r = await git(cwd, ['push', '-u', 'origin', branch])
       if (r.code !== 0) {
@@ -200,7 +252,7 @@ export function useGit(target: UseGitTarget): {
   ops: GitOps
   isLoading: boolean
   error: unknown
-  refresh(): Promise<void>
+  refresh(): Promise<FileChange[] | undefined>
 } {
   const { tauri, github } = useDeps()
   const host = useHost()
@@ -229,7 +281,8 @@ export function useGit(target: UseGitTarget): {
     isLoading: status.isLoading,
     error: status.error,
     refresh: async () => {
-      await Promise.all([status.refetch(), unpushed.refetch()])
+      const [updated] = await Promise.all([status.refetch(), unpushed.refetch()])
+      return updated.data
     },
   }
 }

@@ -12,7 +12,7 @@ import { useAgentUsage } from './useAgentUsage'
 const SHORT: Record<'claude' | 'codex' | 'gemini', string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' }
 
 // 색만으로 구분하지 않는다 — 높은 값에는 글자도 붙인다(LEVEL_NOTE)
-const LEVEL_CLASS: Record<LimitLevel, string> = { ok: '', high: 'text-amber-600 dark:text-amber-400', full: 'font-medium text-destructive' }
+const LEVEL_CLASS: Record<LimitLevel, string> = { ok: '', high: 'text-amber-800 dark:text-amber-400', full: 'font-medium text-destructive' }
 const LEVEL_NOTE: Record<LimitLevel, string> = { ok: '', high: ' 높음', full: ' 한도 도달' }
 
 type Item = { key: string; text: string; detail: string; level: LimitLevel }

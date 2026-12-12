@@ -1,9 +1,9 @@
 // 변경 탭 — diff 재조회 범위(CR-04)·피드백 live region(AX-04~11)
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import type { TauriApi } from '../../lib/tauri'
-import { createFakeTauri, fail, flush, ok } from '../../test/fakes'
+import { createFakeTauri, deferred, fail, flush, ok } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
 import { ChangesTab } from './ChangesTab'
 import type { UseGitTarget } from './useGit'
@@ -13,12 +13,14 @@ const CWD = '/w/42'
 const TARGET: UseGitTarget = { owner: 'o', repo: 'r', branch: 'issue/42-x', cwd: CWD, issue: { number: 42, title: 'X' } }
 const line = (xy: string, path: string) => `1 ${xy} N... 100644 100644 100644 ${H} ${H} ${path}`
 
-function setup(git: { status: string[]; push?: () => ReturnType<TauriApi['gitRun']> }) {
+function setup(git: { status: string[]; revision?: string; push?: () => ReturnType<TauriApi['gitRun']> }) {
   const fake = createFakeTauri({
     gitRun: async (args) => {
       const a = args.slice(args.indexOf('-C') >= 0 ? 2 : 0)
+      if (a[0] === '--literal-pathspecs') a.shift()
+      if (a[0] === 'symbolic-ref') return ok(`refs/heads/${TARGET.branch}\n`)
       if (a[0] === 'status') return ok(git.status.join('\n') + '\n')
-      if (a[0] === 'diff') return ok(`diff of ${a[a.length - 1]}`)
+      if (a[0] === 'diff') return ok(`diff of ${a[a.length - 1]} ${git.revision ?? ''}`)
       if (a[0] === 'rev-list') return ok('0\n')
       if (a[0] === 'push' && git.push) return git.push()
       return ok()
@@ -29,20 +31,40 @@ function setup(git: { status: string[]; push?: () => ReturnType<TauriApi['gitRun
   return { tauri: fake.tauri, diffCalls }
 }
 
-describe('CR-04 선택 파일 diff 는 그 파일의 상태가 바뀔 때만 다시 불러온다', () => {
-  it('다른 파일이 추가돼 목록이 갱신돼도 선택 파일 diff 를 재조회하지 않는다', async () => {
-    const git = { status: [line('.M', 'src/a.ts')] }
+describe('CR-04 선택 파일 diff 는 수동 갱신 또는 파일 상태 변경 시 다시 불러온다', () => {
+  it('다른 파일을 선택한 뒤 도착한 이전 diff 응답은 표시하지 않는다', async () => {
+    const pending = deferred<ReturnType<typeof ok>>()
+    const t = setup({ status: [line('.M', 'slow'), line('.M', 'fast')] })
+    await screen.findByRole('button', { name: 'slow' })
+    t.tauri.gitRun.mockImplementationOnce(() => pending.promise)
+    fireEvent.click(screen.getByRole('button', { name: 'slow' }))
+    await waitFor(() => expect(t.diffCalls()).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'fast' }))
+    await waitFor(() => expect(screen.getByLabelText('diff')).toHaveTextContent('diff of fast'))
+    await act(async () => pending.resolve(ok('diff of slow')))
+    expect(screen.getByLabelText('diff')).toHaveTextContent('diff of fast')
+  })
+
+  it('수동 새로고침 시 XY가 같아도 새 내용을 불러온다', async () => {
+    const git = { status: [line('.M', 'src/a.ts')], revision: 'v1' }
     const t = setup(git)
     fireEvent.click(await screen.findByRole('button', { name: 'src/a.ts' }))
     await waitFor(() => expect(screen.getByLabelText('diff')).toHaveTextContent('diff of src/a.ts'))
     expect(t.diffCalls()).toHaveLength(1)
 
+    git.revision = 'v2'
     git.status = [line('.M', 'src/a.ts'), line('.M', 'src/b.ts')]
     fireEvent.click(screen.getByRole('button', { name: '변경 새로고침' }))
     await screen.findByRole('button', { name: 'src/b.ts' })
-    await flush()
-    expect(t.diffCalls()).toHaveLength(1)
-    expect(screen.getByLabelText('diff')).toHaveTextContent('diff of src/a.ts')
+    await waitFor(() => expect(screen.getByLabelText('diff')).toHaveTextContent('diff of src/a.ts v2'))
+    expect(t.diffCalls()).toHaveLength(2)
+  })
+
+  it('스테이징과 추가 수정이 섞이면 HEAD부터 최종 파일까지 비교한다', async () => {
+    const t = setup({ status: [line('MM', 'src/a.ts')] })
+    fireEvent.click(await screen.findByRole('button', { name: 'src/a.ts' }))
+    await waitFor(() => expect(t.diffCalls()).toHaveLength(1))
+    expect(t.diffCalls()[0][0]).toContain('HEAD')
   })
 
   it('선택 파일이 staged 로 바뀌면 --cached 로 다시 불러온다', async () => {

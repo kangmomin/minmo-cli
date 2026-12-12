@@ -47,14 +47,14 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
   const iconOnly = (label: string) => (compact ? { size: 'icon-sm' as const, 'aria-label': label, title: label } : { size: 'sm' as const })
   return (
     <div
-      className={compact ? 'flex min-w-0 flex-1 items-center gap-x-2 overflow-x-auto [scrollbar-width:none]' : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2'}
+      className={compact ? 'flex min-w-0 flex-1 items-center gap-x-2 overflow-x-auto [scrollbar-width:none]' : 'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 max-sm:gap-x-2 max-sm:gap-y-0.5 max-sm:px-2 max-sm:py-1'}
       data-testid="issue-header"
       data-compact={compact || undefined}
     >
       {host.alias !== null && (
-        <Badge variant="outline" data-testid="issue-host" title={`원격 호스트 ${host.alias} 의 worktree`}>
+        <Badge variant="outline" className="min-w-0 max-w-full" data-testid="issue-host" title={`원격 호스트 ${host.alias} 의 worktree`}>
           <ServerIcon />
-          {host.label}
+          <span className="truncate">{host.label}</span>
         </Badge>
       )}
       {isDefault ? (
@@ -63,7 +63,7 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
           기본
         </span>
       ) : compact ? null : (
-        <span className="text-sm text-muted-foreground" title={repoFullName}>
+        <span className="min-w-0 max-w-full truncate text-sm text-muted-foreground" title={repoFullName ?? repoLabel}>
           {repoLabel}
         </span>
       )}
@@ -74,27 +74,36 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
         </span>
       ) : (
         <>
-          <span className="min-w-0 truncate font-medium" title={compact ? `${repoLabel} #${target.number} ${target.title}` : undefined}>
+          <span className="min-w-0 max-w-full truncate font-medium" title={compact ? `${repoLabel} #${target.number} ${target.title}` : target.title}>
             #{target.number} {target.title}
           </span>
           <TakerHeaderStatus key={issueId} issueId={issueId} />
           {/* worktree 준비 상태와 관계없이 둔다 — 열기에 실패한 이슈도 고치거나 닫을 수 있게(#64) */}
-          <IssueManageActions key={issueId} target={{ ...target, number: target.number }} compact={compact} />
+          <div className={compact ? 'contents' : 'flex w-full min-w-0 flex-wrap items-center gap-1 max-sm:[&>button>svg]:hidden sm:contents'}>
+            <IssueManageActions key={issueId} target={{ ...target, number: target.number }} compact={compact} />
+          </div>
         </>
       )}
       {state?.phase === 'ready' && (
-        <>
-          {!isDefault && (
-            <Badge variant="secondary" className="font-mono" data-testid="issue-branch">
-              <GitBranchIcon />
-              {state.branch}
-            </Badge>
-          )}
-          {!compact && (
-            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground max-md:hidden" title={state.path}>
-              {state.path}
-            </span>
-          )}
+        <div className={compact || isDefault ? 'contents' : 'flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1'}>
+          <div className={compact || isDefault ? 'contents' : 'flex min-w-0 flex-1 basis-48 items-center gap-3 max-md:basis-full'}>
+            {!isDefault && (
+              <Badge
+                variant="secondary"
+                className={compact ? 'font-mono' : 'min-w-0 max-w-full shrink font-mono md:max-w-[55%]'}
+                title={state.branch}
+                data-testid="issue-branch"
+              >
+                <GitBranchIcon className="shrink-0" />
+                <span className="min-w-0 truncate select-all">{state.branch}</span>
+              </Badge>
+            )}
+            {!compact && (
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground select-all max-md:hidden" title={state.path}>
+                {state.path}
+              </span>
+            )}
+          </div>
           {state.pathChanged && (
             <Badge variant="outline" className="border-amber-500 text-amber-700 dark:text-amber-400">
               경로 변경됨
@@ -114,7 +123,7 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
               <LocalFilesDialog target={target} worktreePath={state.path} open={localOpen} onOpenChange={setLocalOpen} />
             </>
           )}
-        </>
+        </div>
       )}
       {state?.phase === 'opening' && (
         <span className="flex items-center gap-1 text-xs text-muted-foreground">

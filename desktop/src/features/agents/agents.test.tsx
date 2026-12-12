@@ -7,7 +7,7 @@ import type { PtyDataEvent, PtyResizedEvent } from '../../lib/tauri'
 import { useHostsStore } from '../../store/hosts'
 import { useSetupStore } from '../../store/setup'
 import { DEFAULT_AGENTS_VIEW, useUiStore } from '../../store/ui'
-import { createFakeTauri } from '../../test/fakes'
+import { createFakeTauri, deferred } from '../../test/fakes'
 import { makeDeps, renderHookWithDeps, renderWithDeps } from '../../test/render'
 import { TooltipProvider } from '../../components/ui/tooltip'
 import { DEFAULT_CORE_ID, DEFAULT_TARGET } from '../../lib/defaultWorkspace'
@@ -361,14 +361,16 @@ describe('추적기(useAgentTracker)', () => {
   const ISSUE = 'acme/app#1'
   const PANE = `${ISSUE}::1`
 
-  function setup(o: { processes?: string[]; notify?: boolean } = {}) {
+  function setup(o: { processes?: string[]; notify?: boolean; remote?: boolean } = {}) {
     let emit!: (e: PtyDataEvent) => void
     const fake = createFakeTauri({
       onPtyData: async (cb) => {
         emit = cb
         return () => {}
       },
+      runtime: o.remote ? 'remote' : 'mock',
       ptyProcesses: async () => o.processes ?? [],
+      ptyProcessesBatch: async (ids) => Object.fromEntries(ids.map((id) => [id, o.processes ?? []])),
     })
     useUiStore.setState({ terminalIds: { [PANE]: 'pty-1' }, selectedIssueId: null, tab: 'terminal', agentNotify: o.notify ?? true, worktreePathMap: {} })
     useHostsStore.setState({ probes: {} })
@@ -416,10 +418,45 @@ describe('추적기(useAgentTracker)', () => {
     expect(t.pane().activity).toBe('idle')
   })
 
+  it('로컬 터미널 12개에 60초 동안 묶음 조회 20번, 원격은 제외한다', async () => {
+    const t = setup()
+    const locals = Array.from({ length: 12 }, (_, i) => [`${ISSUE}::${i + 1}`, `pty-${i + 1}`])
+    useUiStore.setState({ terminalIds: { ...Object.fromEntries(locals), 'ssh:srv|acme/app#2::1': 'ssh-1' } })
+    await t.tick(60_000)
+    expect(t.tauri.ptyProcessesBatch).toHaveBeenCalledTimes(20)
+    for (const [ids] of t.tauri.ptyProcessesBatch.mock.calls) expect(ids).toEqual(locals.map(([, id]) => id))
+    expect(t.tauri.ptyProcesses).not.toHaveBeenCalled()
+  })
+
+  it('응답이 늦으면 조회를 겹치지 않고 교체된 PTY의 예전 결과는 무시한다', async () => {
+    const t = setup()
+    const pending = deferred<Record<string, string[]>>()
+    t.tauri.ptyProcessesBatch.mockReturnValueOnce(pending.promise)
+    await t.tick(10_000)
+    expect(t.tauri.ptyProcessesBatch).toHaveBeenCalledTimes(1)
+    useUiStore.setState({ terminalIds: { [PANE]: 'pty-2' } })
+    await act(async () => pending.resolve({ 'pty-1': ['claude.exe'] }))
+    expect(t.pane()).toBeUndefined()
+    t.tauri.ptyProcessesBatch.mockRejectedValueOnce(new Error('temporary')).mockResolvedValueOnce({ 'pty-2': ['codex.exe'] })
+    await t.tick(4000)
+    expect(t.tauri.ptyProcessesBatch).toHaveBeenLastCalledWith(['pty-2'])
+    expect(t.pane()).toMatchObject({ agent: 'codex' })
+    expect(t.tauri.ptyProcesses).not.toHaveBeenCalled()
+  })
+
+  it('이전 원격 호스트가 묶음 조회를 지원하지 않는 경우에만 한 번 전환한다', async () => {
+    const t = setup({ remote: true, processes: ['codex.exe'] })
+    t.tauri.ptyProcessesBatch.mockRejectedValueOnce(new Error('원격에서 쓸 수 없는 기능입니다: ptyProcessesBatch'))
+    await t.tick(4000)
+    expect(t.tauri.ptyProcessesBatch).toHaveBeenCalledTimes(1)
+    expect(t.tauri.ptyProcesses).toHaveBeenCalledTimes(2)
+    expect(t.pane()).toMatchObject({ agent: 'codex' })
+  })
+
   it('프로세스 이름으로 Codex 를 알아보고, 출력 흐름으로 작업 중·끝남을 추정한다 — 입력의 에코는 세지 않는다', async () => {
     const t = setup({ processes: ['node.exe', 'codex.exe'] })
     await t.tick(1000)
-    expect(t.tauri.ptyProcesses).toHaveBeenCalledWith('pty-1')
+    expect(t.tauri.ptyProcessesBatch).toHaveBeenCalledWith(['pty-1'])
     expect(t.pane()).toMatchObject({ agent: 'codex', activity: 'idle', unseen: false })
     // 사용자가 친 글자가 되돌아 나오는 것
     noteTerminalInput(PANE)
@@ -439,7 +476,7 @@ describe('추적기(useAgentTracker)', () => {
   it('에이전트가 끝나 셸만 남으면 제목이 남아 있어도 현황에서 뺀다', async () => {
     let procs = ['claude.exe']
     const t = setup()
-    t.tauri.ptyProcesses.mockImplementation(async () => procs)
+    t.tauri.ptyProcessesBatch.mockImplementation(async () => ({ 'pty-1': procs }))
     await t.tick(1000)
     t.out(osc('✳ 세션'))
     expect(t.pane()).toMatchObject({ agent: 'claude' })
@@ -496,7 +533,7 @@ describe('추적기(useAgentTracker)', () => {
     let procs = ['claude.exe']
     const files = [{ id: 'agent-a1', meta: JSON.stringify({ agentType: 'Explore', description: '코드 찾기' }), updatedMs: Date.parse('2026-11-12T00:00:00Z') }]
     const t = setup()
-    t.tauri.ptyProcesses.mockImplementation(async () => procs)
+    t.tauri.ptyProcessesBatch.mockImplementation(async () => ({ 'pty-1': procs }))
     t.tauri.claudeSubagents.mockImplementation(async () => files)
     useUiStore.setState({ worktreePathMap: { [ISSUE]: { path: '/w/app/issue-1', branch: 'issue/1' } } })
     await t.tick(1000)
@@ -560,7 +597,7 @@ describe('추적기(useAgentTracker)', () => {
   it('기타 프로그램은 현황에는 나오지만 알림은 띄우지 않는다 · 셸만 남으면 사라진다', async () => {
     let procs = ['node.exe']
     const t = setup()
-    t.tauri.ptyProcesses.mockImplementation(async () => procs)
+    t.tauri.ptyProcessesBatch.mockImplementation(async () => ({ 'pty-1': procs }))
     await t.tick(1000)
     t.out('building')
     await t.tick(1000)
@@ -578,7 +615,8 @@ describe('추적기(useAgentTracker)', () => {
     const t = setup()
     useUiStore.setState({ terminalIds: { [remote]: 'pty-1' } })
     await t.tick(3000)
-    expect(t.tauri.ptyProcesses).not.toHaveBeenCalledWith('pty-1')
+    expect(t.tauri.ptyProcessesBatch).not.toHaveBeenCalled()
+    expect(t.tauri.ptyProcesses).not.toHaveBeenCalled()
     t.out(osc('minmo:codex:work'))
     await t.tick(1000)
     expect(useAgentStore.getState().panes[remote]).toMatchObject({ agent: 'codex', issueId: 'ssh:srv|acme/app#1' })

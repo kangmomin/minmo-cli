@@ -81,7 +81,7 @@ export function PairSyncSection() {
       </div>
       {pairId ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span data-testid="pair-status" role="status">
+          <span data-testid="pair-status" role="status" className="min-w-0 break-words">
             {status.busy ? '맞추는 중…' : status.error ? `실패: ${status.error}` : status.at ? `연결됨 · 마지막 동기화 ${new Date(status.at).toLocaleTimeString()}` : '연결됨'}
           </span>
           <Button size="sm" variant="outline" onClick={() => void syncNow()} disabled={status.busy}>

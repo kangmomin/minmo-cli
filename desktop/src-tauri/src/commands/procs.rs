@@ -1,26 +1,42 @@
 // 프로세스 트리 조회 — 터미널(PTY)에서 지금 어떤 프로그램이 도는지(에이전트 감지) 알아낼 때 쓴다.
 
-/// (pid, 부모 pid, 실행 파일 이름) 목록에서 root 의 자손들의 이름을 돌려준다(root 자신은 뺀다).
-/// pid 재사용으로 부모 고리가 꼬여 있어도 한 번 본 pid 는 다시 보지 않는다.
-pub(crate) fn descendants(procs: &[(u32, u32, String)], root: u32) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut seen = std::collections::HashSet::from([root]);
-    let mut queue = vec![root];
-    while let Some(parent) = queue.pop() {
-        for (pid, ppid, name) in procs {
-            if *ppid == parent && seen.insert(*pid) {
-                names.push(name.clone());
-                queue.push(*pid);
-            }
-        }
-    }
-    names
+use std::collections::{HashMap, HashSet};
+
+/// 여러 PTY의 자손을 찾을 때 같은 프로세스 목록과 부모별 색인을 공유한다.
+pub(crate) struct ProcessTree {
+    children: HashMap<u32, Vec<(u32, String)>>,
 }
 
-/// root 의 자손 프로세스 이름들. 조회하지 못하면 Err
-// Why: 빈 목록은 "셸만 남음(에이전트 끝남)"으로 읽힌다 — 조회 실패를 끝남으로 보지 않게 Err 로 구분한다
-pub(crate) fn descendant_names(root: u32) -> Result<Vec<String>, String> {
-    snapshot().map(|procs| descendants(&procs, root))
+impl ProcessTree {
+    pub(crate) fn capture() -> Result<Self, String> {
+        snapshot().map(Self::from_rows)
+    }
+
+    fn from_rows(rows: Vec<(u32, u32, String)>) -> Self {
+        let mut children = HashMap::<_, Vec<_>>::new();
+        for (pid, parent, name) in rows {
+            children.entry(parent).or_default().push((pid, name));
+        }
+        Self { children }
+    }
+
+    /// 셸 자신은 빼고 PID 재사용으로 인한 순환은 한 번만 방문한다.
+    pub(crate) fn descendants(&self, root: u32) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut seen = HashSet::from([root]);
+        let mut queue = vec![root];
+        while let Some(parent) = queue.pop() {
+            if let Some(children) = self.children.get(&parent) {
+                for (pid, name) in children {
+                    if seen.insert(*pid) {
+                        names.push(name.clone());
+                        queue.push(*pid);
+                    }
+                }
+            }
+        }
+        names
+    }
 }
 
 #[cfg(windows)]
@@ -103,7 +119,7 @@ mod tests {
 
     #[test]
     fn descendants_walks_the_tree_and_skips_root_and_others() {
-        let procs = [
+        let procs = vec![
             p(10, 1, "powershell.exe"),
             p(11, 10, "node.exe"),
             p(12, 11, "codex.exe"),
@@ -111,17 +127,20 @@ mod tests {
             p(20, 1, "explorer.exe"),
             p(21, 20, "claude.exe"),
         ];
-        let mut names = descendants(&procs, 10);
+        let tree = ProcessTree::from_rows(procs);
+        let mut names = tree.descendants(10);
         names.sort();
         assert_eq!(names, ["codex.exe", "conhost.exe", "node.exe"]);
-        assert!(descendants(&procs, 999).is_empty());
+        assert_eq!(tree.descendants(20), ["claude.exe"]);
+        assert_eq!(tree.descendants(11), ["codex.exe"]);
+        assert!(tree.descendants(999).is_empty());
     }
 
     #[test]
     fn descendants_survives_parent_cycles() {
         // pid 재사용으로 서로를 부모로 가리키는 경우에도 끝난다
-        let procs = [p(10, 11, "a"), p(11, 10, "b")];
-        assert_eq!(descendants(&procs, 10), ["b"]);
+        let procs = vec![p(10, 11, "a"), p(11, 10, "b")];
+        assert_eq!(ProcessTree::from_rows(procs).descendants(10), ["b"]);
     }
 
     #[test]
@@ -146,6 +165,6 @@ mod tests {
     #[test]
     fn descendant_names_reads_the_tree_of_a_live_process() {
         // Why: 테스트 프로세스에는 자손이 없을 수 있다 — 목록이 아니라 조회 성공(Ok)만 본다
-        assert!(descendant_names(std::process::id()).is_ok());
+        assert!(ProcessTree::capture().is_ok());
     }
 }

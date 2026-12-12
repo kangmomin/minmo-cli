@@ -1,6 +1,6 @@
 // 파일 탭: worktree 의 파일 트리 + 텍스트 편집기. 이 PC 와 원격 호스트 모두 같은 화면이다(호스트 작업은 useDeps().tauri 가 맡는다).
 import { ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FolderIcon, FolderPlusIcon, Link2Icon, PencilIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
 
 import { useDeps } from '../../app/deps'
@@ -8,11 +8,65 @@ import { Button } from '../../components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { Input } from '../../components/ui/input'
 import { Label } from '../../components/ui/label'
+import { Textarea } from '../../components/ui/textarea'
 import type { DirEntry } from '../../lib/tauri'
 import { cn } from '../../lib/utils'
 import { useUiStore } from '../../store/ui'
-import { CodeEditor } from './CodeEditor'
-import { eolOf, fileDrafts, fileError, joinRel, nameOf, nameProblem, parentOf, withEol } from './fileDrafts'
+import type { CodeEditorProps } from './CodeEditor'
+import {
+  eolOf,
+  fileDrafts,
+  fileError,
+  joinRel,
+  nameOf,
+  nameProblem,
+  parentOf,
+  withDraftGuard,
+  withEol,
+  type DraftSnapshot,
+} from './fileDrafts'
+
+// Why: 연결이 끊겨 청크를 받지 못해도 앱과 이미 열린 초안은 그대로 사용할 수 있어야 한다.
+const LazyCodeEditor = lazy(() =>
+  import('./CodeEditor').then(({ CodeEditor }) => ({ default: CodeEditor })).catch(() => ({ default: PlainEditor })),
+)
+
+function PlainEditor({ label, initial, onChange, onSave }: CodeEditorProps) {
+  return (
+    <div className="flex h-full flex-col gap-2 p-2">
+      <p role="alert" className="text-xs text-muted-foreground">
+        코드 편집기를 불러오지 못해 일반 텍스트로 열었습니다. 편집과 저장은 가능합니다.
+      </p>
+      <Textarea
+        aria-label={label}
+        className="min-h-0 flex-1 resize-none font-mono"
+        defaultValue={initial}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault()
+            onSave()
+          }
+        }}
+        spellCheck={false}
+      />
+    </div>
+  )
+}
+
+function CodeEditor(props: CodeEditorProps) {
+  return (
+    <Suspense
+      fallback={
+        <p role="status" className="p-4 text-sm text-muted-foreground">
+          편집기 불러오는 중…
+        </p>
+      }
+    >
+      <LazyCodeEditor {...props} />
+    </Suspense>
+  )
+}
 
 export interface FilesTabProps {
   /** worktree 경로 */
@@ -23,6 +77,7 @@ export interface FilesTabProps {
 
 type DirState = { entries: DirEntry[] } | { error: string } | 'loading'
 type Selected = { rel: string; kind: DirEntry['kind'] } | null
+type FileDeletion = NonNullable<Selected> & { drafts: DraftSnapshot; affected: string[] }
 type Prompt = { kind: 'file' | 'dir'; dir: string } | { kind: 'rename'; rel: string } | null
 
 export function FilesTab({ root, scope }: FilesTabProps) {
@@ -32,7 +87,8 @@ export function FilesTab({ root, scope }: FilesTabProps) {
   const [selected, setSelected] = useState<Selected>(null)
   const [openRel, setOpenRel] = useState<string | null>(() => fileDrafts.openFile(scope))
   const [prompt, setPrompt] = useState<Prompt>(null)
-  const [confirmDelete, setConfirmDelete] = useState<Selected>(null)
+  const [confirmDelete, setConfirmDelete] = useState<FileDeletion | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -114,21 +170,32 @@ export function FilesTab({ root, scope }: FilesTabProps) {
     setPrompt(null)
   }
 
-  async function removeSelected(target: NonNullable<Selected>) {
+  function askDelete() {
+    if (!selected) return
+    const drafts = fileDrafts.snapshot(scope)
+    const affected = [...drafts.keys()].filter((path) => path === selected.rel || path.startsWith(`${selected.rel}/`))
+    setConfirmDelete({ ...selected, drafts, affected })
+  }
+
+  async function removeSelected(target: FileDeletion) {
+    setDeleting(true)
     await run(async () => {
-      await tauri.removePath(root, target.rel)
-      fileDrafts.move(scope, target.rel, null)
+      await withDraftGuard(scope, async () => {
+        fileDrafts.assertCurrent(scope, target.drafts)
+        await tauri.removePath(root, target.rel)
+        fileDrafts.move(scope, target.rel, null)
+      })
       if (openRel !== null && (openRel === target.rel || openRel.startsWith(`${target.rel}/`))) openFile(null)
       setSelected(null)
       await load(parentOf(target.rel))
     }, `${nameOf(target.rel)} 을(를) 삭제했습니다`)
     setConfirmDelete(null)
+    setDeleting(false)
   }
 
   return (
-    <div className="absolute inset-0 flex max-md:flex-col" data-testid="files-tab">
-      {/* 좁은 화면(휴대폰)에서는 트리를 위에, 편집기를 아래에 둔다 */}
-      <div className="flex w-64 shrink-0 flex-col border-r max-md:max-h-[38%] max-md:min-h-32 max-md:w-full max-md:border-b max-md:border-r-0">
+    <div className="absolute inset-0 flex @max-[36rem]:flex-col" data-testid="files-tab">
+      <div className="flex w-64 shrink-0 flex-col border-r @max-[36rem]:max-h-[38%] @max-[36rem]:min-h-24 @max-[36rem]:w-full @max-[36rem]:border-b @max-[36rem]:border-r-0">
         <div className="flex items-center gap-0.5 border-b px-1 py-1">
           <Button size="icon-sm" variant="ghost" aria-label="새 파일" title="새 파일" onClick={() => setPrompt({ kind: 'file', dir: targetDir })}>
             <FilePlusIcon />
@@ -139,7 +206,7 @@ export function FilesTab({ root, scope }: FilesTabProps) {
           <Button size="icon-sm" variant="ghost" aria-label="이름 바꾸기" title="이름 바꾸기" disabled={!selected} onClick={() => selected && setPrompt({ kind: 'rename', rel: selected.rel })}>
             <PencilIcon />
           </Button>
-          <Button size="icon-sm" variant="ghost" aria-label="삭제" title="삭제" disabled={!selected} onClick={() => setConfirmDelete(selected)}>
+          <Button size="icon-sm" variant="ghost" aria-label="삭제" title="삭제" disabled={!selected || deleting} onClick={askDelete}>
             <Trash2Icon />
           </Button>
           <span className="flex-1" />
@@ -163,7 +230,7 @@ export function FilesTab({ root, scope }: FilesTabProps) {
 
       <div className="relative min-w-0 flex-1">
         {openRel === null ? (
-          <p className="p-4 text-sm text-muted-foreground">왼쪽에서 파일을 고르면 여기서 편집합니다.</p>
+          <p className="p-4 text-sm text-muted-foreground">목록에서 파일을 선택하면 여기서 편집할 수 있습니다.</p>
         ) : (
           <FileEditor key={openRel} root={root} scope={scope} rel={openRel} />
         )}
@@ -171,20 +238,26 @@ export function FilesTab({ root, scope }: FilesTabProps) {
 
       {prompt && <NamePrompt prompt={prompt} onSubmit={submitPrompt} onCancel={() => setPrompt(null)} />}
       {confirmDelete && (
-        <Dialog open onOpenChange={(o) => !o && setConfirmDelete(null)}>
-          <DialogContent className="sm:max-w-md">
+        <Dialog open onOpenChange={(o) => !o && !deleting && setConfirmDelete(null)}>
+          <DialogContent className="grid-cols-1 sm:max-w-md">
             <DialogHeader>
               <DialogTitle>삭제</DialogTitle>
               <DialogDescription>
-                <code className="font-mono">{confirmDelete.rel}</code> {confirmDelete.kind === 'dir' ? '폴더와 그 안의 모든 파일을' : '을(를)'} 삭제합니다. 되돌릴 수 없습니다.
+                <code className="break-all font-mono">{confirmDelete.rel}</code> {confirmDelete.kind === 'dir' ? '폴더와 그 안의 모든 파일을' : '을(를)'} 삭제합니다. 되돌릴 수 없습니다.
+                {confirmDelete.affected.length > 0 && (
+                  <span className="mt-2 block text-foreground">
+                    저장하지 않은 파일 {confirmDelete.affected.length}개의 편집 내용도 삭제됩니다.
+                    <span className="block max-h-32 overflow-auto break-all font-mono text-xs whitespace-pre-wrap">{confirmDelete.affected.join('\n')}</span>
+                  </span>
+                )}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
-              <Button variant="ghost" onClick={() => setConfirmDelete(null)}>
+              <Button variant="ghost" disabled={deleting} onClick={() => setConfirmDelete(null)}>
                 취소
               </Button>
-              <Button variant="destructive" onClick={() => void removeSelected(confirmDelete)}>
-                삭제
+              <Button variant="destructive" disabled={deleting} onClick={() => void removeSelected(confirmDelete)}>
+                {confirmDelete.affected.length > 0 ? '변경 버리고 삭제' : '삭제'}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -320,9 +393,9 @@ function FileEditor({ root, scope, rel }: { root: string; scope: string; rel: st
   const { tauri } = useDeps()
   const theme = useUiStore((s) => s.theme)
   const [loaded, setLoaded] = useState<Loaded>(() => (fileDrafts.get(scope, rel) ? { state: 'ready' } : { state: 'loading' }))
-  const [dirty, setDirty] = useState(() => {
+  const dirty = useSyncExternalStore(fileDrafts.subscribe, () => {
     const d = fileDrafts.get(scope, rel)
-    return d ? d.text !== d.saved : false
+    return d?.text !== d?.saved
   })
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState('')
@@ -335,9 +408,15 @@ function FileEditor({ root, scope, rel }: { root: string; scope: string; rel: st
     setLoaded({ state: 'loading' })
     setProblem(null)
     try {
+      const before = fileDrafts.get(scope, rel)
       const f = await tauri.readTextFile(root, rel)
+      // Why: 앞서 연 화면의 늦은 응답으로 새 편집 내용을 덮지 않는다.
+      if (fileDrafts.get(scope, rel) !== before) {
+        setLoaded({ state: 'ready' })
+        return
+      }
       fileDrafts.set(scope, rel, { text: f.content, saved: f.content, version: f.version })
-      setDirty(false)
+
       setLoaded({ state: 'ready' })
       setGeneration((g) => g + 1)
     } catch (e) {
@@ -361,10 +440,11 @@ function FileEditor({ root, scope, rel }: { root: string; scope: string; rel: st
       const text = d.text
       const version = await tauri.writeTextFile(root, rel, text, overwrite ? undefined : { expected: d.version })
       // 저장하는 동안 더 입력했을 수 있다 — 방금 저장한 내용만 "저장됨" 으로 본다
-      const now = fileDrafts.get(scope, rel) ?? d
+      const now = fileDrafts.get(scope, rel)
+      if (!now || now.version !== d.version) return
       fileDrafts.set(scope, rel, { text: now.text, saved: text, version })
-      setDirty(now.text !== text)
-      setNotice('저장했습니다')
+
+      setNotice(now.text === text ? '저장했습니다' : '')
     } catch (e) {
       const err = fileError(e)
       setProblem({ message: err.message, conflict: err.code === 'file_changed' })
@@ -377,13 +457,15 @@ function FileEditor({ root, scope, rel }: { root: string; scope: string; rel: st
   })
 
   const draft = fileDrafts.get(scope, rel)
+  // Why: 키 입력마다 원본 파일 전체를 다시 훑지 않는다.
+  const eol = useMemo(() => eolOf(draft?.saved ?? ''), [draft?.saved])
   return (
     <div className="absolute inset-0 flex flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={rel}>
+      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5">
+        <span className="min-w-0 flex-1 basis-28 truncate font-mono text-xs" title={rel}>
           {rel}
-          {dirty && <span className="ml-2 text-amber-600 dark:text-amber-400">● 저장 안 됨</span>}
         </span>
+        {dirty && <span className="shrink-0 text-xs text-amber-800 dark:text-amber-400">● 저장 안 됨</span>}
         <span role="status" className="text-xs text-muted-foreground">
           {notice}
         </span>
@@ -422,9 +504,9 @@ function FileEditor({ root, scope, rel }: { root: string; scope: string; rel: st
               const d = fileDrafts.get(scope, rel)
               if (!d) return
               // 편집기가 \n 으로 바꾼 줄바꿈을 파일의 원래 방식(CRLF 등)으로 되돌린다 — 안 그러면 저장할 때 파일 전체가 바뀐다
-              const text = withEol(edited, eolOf(d.saved))
+              const text = withEol(edited, eol)
               fileDrafts.set(scope, rel, { ...d, text })
-              setDirty(text !== d.saved)
+
               setNotice('')
             }}
             onSave={() => saveRef.current()}

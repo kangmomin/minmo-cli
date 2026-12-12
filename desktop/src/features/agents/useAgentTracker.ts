@@ -48,9 +48,7 @@ export function muteTerminalActivity(paneId: string, ms: number) {
 type Tracked = PaneSignals & {
   ptyId: string
   parser: PtyStreamParser
-  polledAt: number
-  /** 프로세스 조회가 진행 중 — 겹쳐 묻지 않는다 */
-  polling: boolean
+  requested?: boolean
   subPolledAt: number
   subPolling: boolean
   /** 이 패널에서 Claude Code 를 처음 본 시각(없으면 0) — 그 전에 끝난 세션의 기록은 보지 않는다 */
@@ -59,7 +57,19 @@ type Tracked = PaneSignals & {
   exited: boolean
 }
 
-const fresh = (ptyId: string): Tracked => ({ ptyId, parser: new PtyStreamParser(), title: null, processes: null, lastOutputAt: 0, bell: false, polledAt: 0, polling: false, subPolledAt: 0, subPolling: false, claudeSince: 0, shellFirstAt: 0, exited: false })
+const fresh = (ptyId: string): Tracked => ({
+  ptyId,
+  parser: new PtyStreamParser(),
+  title: null,
+  processes: null,
+  lastOutputAt: 0,
+  bell: false,
+  subPolledAt: 0,
+  subPolling: false,
+  claudeSince: 0,
+  shellFirstAt: 0,
+  exited: false,
+})
 
 /** Why: 그 패널에 사용자가 마지막으로 입력한 시각(없으면 0, #122) */
 export function lastInputAt(paneId: string): number {
@@ -99,7 +109,59 @@ export function useAgentTracker() {
       else unlisteners.push(un)
     }
     const tracked = new Map<string, Tracked>()
-    const paneOf = (ptyId: string) => Object.entries(useUiStore.getState().terminalIds).find(([, id]) => id === ptyId)?.[0]
+    let previousIds: Record<string, string> | undefined
+    const paneOfPty = new Map<string, string>()
+    function paneOf(ptyId: string) {
+      // Why: 출력 조각이 올 때마다 전체 패널을 훑지 않도록 연결이 바뀔 때만 색인을 갱신한다.
+      const ids = useUiStore.getState().terminalIds
+      if (previousIds !== ids) {
+        previousIds = ids
+        paneOfPty.clear()
+        for (const [pane, id] of Object.entries(ids)) if (!paneOfPty.has(id)) paneOfPty.set(id, pane)
+      }
+      return paneOfPty.get(ptyId)
+    }
+
+    let polledAt = -Infinity
+    let polling = false
+    let legacyRemote = false
+
+    async function processNames(ids: string[]) {
+      if (!legacyRemote) {
+        try {
+          return await tauri.ptyProcessesBatch(ids)
+        } catch (e) {
+          // Why: 묶음 요청이 없던 원격 호스트에만 이전 프로토콜을 사용한다.
+          if (tauri.runtime !== 'remote' || !String(e).includes('원격에서 쓸 수 없는 기능입니다: ptyProcessesBatch')) throw e
+          legacyRemote = true
+        }
+      }
+      return Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await tauri.ptyProcesses(id)] as const)))
+    }
+
+    async function pollProcesses(batch: [string, Tracked][], now: number) {
+      polling = true
+      if (now - polledAt >= PROCESS_POLL_MS) polledAt = now
+      try {
+        const ids = [...new Set(batch.map(([, t]) => t.ptyId))]
+        const byId = await processNames(ids)
+        if (disposed) return
+        const live = useUiStore.getState().terminalIds
+        const view = readView()
+        for (const [paneId, t] of batch) {
+          if (tracked.get(paneId) !== t || live[paneId] !== t.ptyId) continue
+          const names = byId[t.ptyId] ?? []
+          t.processes = names
+          // Why: 셸만 남으면 이미 종료한 프로그램의 제목은 버린다.
+          if (guessProgram(names) === null) t.title = null
+          update(paneId, t, Date.now(), view)
+        }
+      } catch {
+        // Why: 일시적인 조회 실패로 기존 상태를 지우지 않는다. 다음 주기에 다시 확인한다.
+      } finally {
+        polling = false
+      }
+    }
 
     /** 패널의 추적 상태 — 같은 패널 id 라도 터미널(PTY)이 새로 만들어졌으면 처음부터 다시 본다 */
     function trackedOf(paneId: string, ptyId: string): Tracked {
@@ -200,31 +262,20 @@ export function useAgentTracker() {
           useAgentStore.getState().clearPane(paneId)
         }
       }
+      // Why: 정기 조회는 전부 묶고 새 터미널은 다음 틱에 바로 확인한다.
+      const due = now - polledAt >= PROCESS_POLL_MS
+      const batch: [string, Tracked][] = []
       for (const [paneId, ptyId] of Object.entries(live)) {
         const t = trackedOf(paneId, ptyId)
         if (t.exited) continue
-        // 이 PC 의 터미널만 프로세스를 조회한다(원격은 ssh 만 보인다 — 제목으로 판단)
-        if (aliasOfIssue(issueOfPane(paneId)) === null && !t.polling && now - t.polledAt >= PROCESS_POLL_MS) {
-          t.polledAt = now
-          t.polling = true
-          void tauri
-            .ptyProcesses(ptyId)
-            .then((names) => {
-              if (disposed || tracked.get(paneId) !== t) return
-              t.processes = names
-              // 셸만 남았으면 에이전트는 끝난 것이다 — 남아 있는 제목(끝난 프로그램이 정해 둔 것)은 버린다
-              if (guessProgram(names) === null) t.title = null
-              update(paneId, t, Date.now())
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              t.polling = false
-            })
+        const alias = aliasOfIssue(issueOfPane(paneId))
+        if (!polling && alias === null && (due || !t.requested)) {
+          t.requested = true
+          batch.push([paneId, t])
         }
         update(paneId, t, now, view)
         // Claude Code 가 떠 있는 패널: 세션 기록에서 하위 에이전트를 읽는다(그 패널이 있는 호스트에서)
         const agent = useAgentStore.getState().panes[paneId]
-        const alias = aliasOfIssue(issueOfPane(paneId))
         // 같은 작업 폴더에서 Claude Code 가 여러 패널에 떠 있으면 어느 세션이 어느 패널 것인지 알 수 없다 —
         // 번호가 가장 앞선 패널 하나에만 보여 같은 목록이 두 번 세어지지 않게 한다
         const firstClaude = agent?.agent === 'claude' && !Object.values(useAgentStore.getState().panes).some((p) => p.agent === 'claude' && p.issueId === agent.issueId && p.paneId < paneId)
@@ -254,6 +305,7 @@ export function useAgentTracker() {
           }
         }
       }
+      if (batch.length > 0) void pollProcesses(batch, now)
     }, TICK_MS)
 
     // 창을 트레이로 숨기면 웹뷰가 타이머를 늦춘다(Windows 는 설정으로 끌 수 없다) — 웹 잠금을 쥐고 있으면 늦추지 않는다

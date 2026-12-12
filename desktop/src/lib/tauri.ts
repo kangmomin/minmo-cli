@@ -291,9 +291,11 @@ export interface TauriApi extends WorktreeHost, GhHost {
   createDir(root: string, rel: string): Promise<void>
   renamePath(root: string, from: string, to: string): Promise<void>
   removePath(root: string, rel: string): Promise<void>
+  cleanupLegacyE2e(root: string): Promise<void>
 
   /** 이 터미널의 셸 아래에서 도는 프로세스 이름들(원격 세션은 빈 목록) — 에이전트 감지용 */
   ptyProcesses(id: string): Promise<string[]>
+  ptyProcessesBatch(ids: string[]): Promise<Record<string, string[]>>
   /**
    * cwd(작업 폴더)에서 도는 Claude Code 의 가장 최근 세션의 하위 에이전트 메타 파일들(없으면 빈 목록).
    * sinceMs 이전에 마지막으로 바뀐 세션은 보지 않는다 — 이전 실행의 기록을 지금 것으로 보이지 않게
@@ -355,6 +357,7 @@ export const TAURI_COMMANDS = {
   ptyKillByCwd: 'pty_kill_by_cwd',
   ptyReconnect: 'pty_reconnect',
   ptyProcesses: 'pty_processes',
+  ptyProcessesBatch: 'pty_processes_batch',
   claudeSubagents: 'claude_subagents',
   claudeLastReply: 'claude_last_reply',
   jevDecide: 'jev_decide',
@@ -390,6 +393,7 @@ export const TAURI_COMMANDS = {
   createDir: 'fs_create_dir',
   renamePath: 'fs_rename',
   removePath: 'fs_remove',
+  cleanupLegacyE2e: 'cleanup_legacy_e2e',
   serverStatus: 'server_status',
   serverSettingsGet: 'server_settings_get',
   serverSettingsSave: 'server_settings_save',
@@ -525,8 +529,10 @@ export function createTauriApi(): TauriApi {
     createDir: (root, rel) => call(C.createDir, { root, rel }),
     renamePath: (root, from, to) => call(C.renamePath, { root, from, to }),
     removePath: (root, rel) => call(C.removePath, { root, rel }),
+    cleanupLegacyE2e: (root) => call(C.cleanupLegacyE2e, { root }),
 
     ptyProcesses: (id) => call(C.ptyProcesses, { id }),
+    ptyProcessesBatch: (ids) => call(C.ptyProcessesBatch, { ids }),
     claudeSubagents: (cwd, sinceMs) => call(C.claudeSubagents, { cwd, sinceMs: Math.max(0, Math.floor(sinceMs)) }),
     claudeLastReply: (cwd) => call(C.claudeLastReply, { cwd }),
     jevDecide: (body) => call(C.jevDecide, { body }),

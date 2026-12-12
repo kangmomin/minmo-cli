@@ -78,7 +78,7 @@ declare global {
 
 export const ok = (stdout = ''): CmdResult => ({ code: 0, stdout, stderr: '' })
 export const fail = (stderr: string, code = 1): CmdResult => ({ code, stdout: '', stderr })
-const HASH = '0000000000000000000000000000000000000000'
+const HASH = '1234567890abcdef1234567890abcdef12345678'
 
 // 새로고침해도 로그인 상태를 유지하도록 키체인만 sessionStorage 에 둔다(탭 수명)
 const KEYCHAIN_STORAGE = 'minmo-mock-keychain'
@@ -255,6 +255,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
       cwd = a[ci + 1]
       a.splice(ci, 2)
     }
+    if (a[0] === '--literal-pathspecs') a.shift()
     const positional = (from: number) => a.slice(from).filter((x) => !x.startsWith('-'))
     handle.gitCalls.push([...args])
     switch (a[0]) {
@@ -290,7 +291,10 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
         if (a.includes('--git-dir')) {
           return cwd && (repos.has(cwd) || worktrees.has(cwd)) ? ok('.git\n') : fail('fatal: not a git repository', 128)
         }
-        if (a.includes('--show-toplevel')) return cwd && repos.has(cwd) ? ok(`${cwd}\n${cwd}/.git\n`) : fail('fatal: not a git repository', 128)
+        if (a.includes('--show-toplevel')) {
+          if (cwd && worktreeRepo.has(cwd)) return ok(`${cwd}\n${worktreeRepo.get(cwd)}/.git\n${HASH}\n`)
+          return cwd && repos.has(cwd) ? ok(`${cwd}\n${cwd}/.git\n`) : fail('fatal: not a git repository', 128)
+        }
         if (a.includes('--git-common-dir')) return ok(`${(cwd && worktreeRepo.get(cwd)) ?? [...repos][0] ?? cwd}/.git\n`)
         for (const x of a) {
           const m = /^refs\/heads\/(.+)$/.exec(x)
@@ -338,8 +342,14 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
         return ok('')
       case 'commit':
         return ok(`[mock ${HASH.slice(0, 7)}] commit`)
-      case 'symbolic-ref':
-        return ok(a.includes('HEAD') ? 'main\n' : 'origin/main\n')
+      case 'symbolic-ref': {
+        if (!a.includes('HEAD')) return ok('origin/main\n')
+        const branch = (cwd && worktrees.get(cwd)) || 'main'
+        return ok((a.includes('--short') ? branch : `refs/heads/${branch}`) + '\n')
+      }
+      case 'update-ref':
+        if (a.includes('-d')) branches.delete(a[a.indexOf('-d') + 1].slice('refs/heads/'.length))
+        return ok()
       default:
         return ok()
     }
@@ -452,6 +462,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
       }
     },
     ptyProcesses: async (id) => ptyProcs.get(id) ?? [],
+    ptyProcessesBatch: async (ids) => Object.fromEntries(ids.map((id) => [id, ptyProcs.get(id) ?? []])),
     claudeSubagents: async (cwd) => subagents.get(cwd) ?? [],
     claudeLastReply: async (cwd) => claudeReplies.get(cwd) ?? null,
     jevDecide: async (body) => {
@@ -627,6 +638,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
         }
       }
     },
+    cleanupLegacyE2e: async () => {},
     removePath: async (root, rel) => {
       for (const k of [...textFiles.keys()]) {
         const r = k.slice(root.length + 1)

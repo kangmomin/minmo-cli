@@ -6,7 +6,10 @@ import { Button } from '../../components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../../components/ui/context-menu'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/tooltip'
-import type { DeleteCheck, IssueTarget } from '@minmo/core'
+import type { IssueTarget } from '@minmo/core'
+import { useDeps } from '../../app/deps'
+import { fileDrafts } from '../files/fileDrafts'
+import type { DeletePrompt } from '../issue/useWorktree'
 import { cn } from '../../lib/utils'
 import { isLocalOwner, useRepoLabel, useReposStore } from '../../store/repos'
 import { useSetupStore } from '../../store/setup'
@@ -55,6 +58,7 @@ function countText(label: string, n: number | null) {
 /** 이슈 행: 클릭 = 열기(터미널이 떠 있으면 그 터미널로 포커스), 왼쪽 점 = 에이전트 상태, 초록 번호 = worktree 있음, 닫힘·경로 변경 배지, 컨텍스트 메뉴 "worktree 삭제" */
 export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged, selected, onOpen }: IssueRowProps) {
   const actions = useIssueActions()
+  const { tauri } = useDeps()
   const isEtc = issue.key === 'etc'
   const repoLabel = useRepoLabel(owner, repo)
   // 로컬 저장소의 작업은 앱에서 닫고 다시 연다(GitHub 이슈는 GitHub 에서)
@@ -62,7 +66,7 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
   const target: IssueTarget = { owner, repo, key: issue.key, number: issue.number, title: isEtc ? '' : issue.title }
   const pick = useContext(IssuePickContext)
   const pickThis = pick && (() => pick(issueId, () => void actions.open(target)))
-  const [confirm, setConfirm] = useState<DeleteCheck | null>(null)
+  const [confirm, setConfirm] = useState<DeletePrompt | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   // assign 은 GitHub 이슈에만 있다(★기타·로컬 작업 제외)
@@ -84,16 +88,33 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
   // 비활성 사유는 툴팁(마우스 전용)이 아니라 항목 안에 보이고 aria-describedby 로도 읽힌다(AX-04). ★기타도 지울 수 있다(#119)
   const deleteDisabledReason = !hasWorktree ? 'worktree 가 없습니다' : null
 
-  async function remove(confirmed: boolean) {
+  async function remove(prompt?: DeletePrompt) {
     setDeleting(true)
     setDeleteError(null)
     try {
-      const res = await actions.remove(target, confirmed)
-      if (res.status === 'needs_confirmation') setConfirm({ uncommitted: res.uncommitted, unpushed: res.unpushed })
-      else setConfirm(null)
+      const res = await actions.remove(target, prompt)
+      if (res.status === 'needs_confirmation') setConfirm(res)
+      else {
+        setConfirm(null)
+        if (res.retainedBranch) setDeleteError(`작업 폴더를 삭제했습니다. 로컬 브랜치 ${res.retainedBranch}의 상태를 확인하세요.`)
+      }
+    } catch (e) {
+      setConfirm(null)
+      setDeleteError(describeOpenError(e).message)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  async function saveAndClose(prompt: DeletePrompt) {
+    setDeleting(true)
+    try {
+      if (useUiStore.getState().worktreePathMap[issueId]?.path !== prompt.review.path) throw new Error('작업 폴더가 변경됐습니다.')
+      await fileDrafts.saveAll(tauri, issueId, prompt.review.path, prompt.drafts)
     } catch (e) {
       setDeleteError(describeOpenError(e).message)
     } finally {
+      setConfirm(null)
       setDeleting(false)
     }
   }
@@ -198,7 +219,7 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
               </span>
             </ContextMenuItem>
           ) : (
-            <ContextMenuItem variant="destructive" onSelect={() => void remove(false)}>
+            <ContextMenuItem variant="destructive" disabled={deleting} onSelect={() => void remove()}>
               worktree 삭제
             </ContextMenuItem>
           )}
@@ -213,44 +234,94 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
       <Dialog
         open={confirm !== null || deleteError !== null}
         onOpenChange={(o) => {
-          if (!o) {
+          if (!o && !deleting) {
             setConfirm(null)
             setDeleteError(null)
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
+        <DialogContent
+          showCloseButton={false}
+          className="max-h-[90dvh] grid-cols-1 grid-rows-[minmax(4rem,1fr)] gap-3 p-4 sm:gap-4 sm:p-6"
+        >
+          <DialogHeader
+            role="group"
+            aria-label="삭제 전 확인"
+            tabIndex={0}
+            className="min-h-0 overflow-y-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
+          >
             <DialogTitle>worktree 삭제</DialogTitle>
             {/* 데이터 손실 경고는 설명으로 두어 대화상자가 열릴 때 함께 낭독된다(AX-23) */}
-            <DialogDescription>
+            <DialogDescription className="[overflow-wrap:anywhere]">
               {repoLabel} {isEtc ? '기타' : `#${issue.number} ${issue.title}`}
               {confirm && (
                 <span className="mt-2 block text-foreground">
-                  {countText('미커밋 변경', confirm.uncommitted)}, {countText('미push 커밋', confirm.unpushed)}. 삭제하면 이 변경을 잃게 됩니다.
-                  계속할까요?
+                  {countText('미커밋 변경', confirm.uncommitted)}, {countText('미push 커밋', confirm.unpushed)}.
+                  <span className="mt-1 block">폴더를 삭제하면 커밋하지 않은 변경과 Git에서 무시한 파일을 잃게 됩니다.</span>
+                  {(!navigator.locks || tauri.runtime === 'remote') && (
+                    <span className="mt-1 block">다른 창이나 기기의 미저장 파일은 확인할 수 없습니다. 먼저 편집 내용을 확인하세요.</span>
+                  )}
+                  {!confirm.review.head && (
+                    <span className="mt-2 block break-all text-destructive">
+                      Git에 등록되지 않은 폴더입니다. 이 경로의 파일만 삭제하고 브랜치는 유지합니다.
+                    </span>
+                  )}
+                  {confirm.drafts.size > 0 && (
+                    <span className="mt-2 block">
+                      <strong>저장하지 않은 파일 {confirm.drafts.size}개</strong>
+                      <span className="mt-1 block">‘저장 후 닫기’는 작업 폴더를 유지합니다.</span>
+                      <span className="mt-1 block break-all font-mono text-xs whitespace-pre-wrap">
+                        {[...confirm.drafts.keys()].join('\n')}
+                      </span>
+                    </span>
+                  )}
+                  <span className="mt-2 block break-all font-mono text-xs text-muted-foreground">{confirm.review.path}</span>
                 </span>
               )}
             </DialogDescription>
           </DialogHeader>
+          {confirm?.review.head && (
+            <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2 text-sm sm:p-3">
+              <input
+                className="mt-1 shrink-0 accent-primary"
+                type="checkbox"
+                checked={confirm.deleteBranch}
+                disabled={deleting}
+                onChange={(e) => setConfirm({ ...confirm, deleteBranch: e.target.checked })}
+              />
+              <span className="min-w-0">
+                로컬 브랜치도 삭제
+                <span className="block break-all font-mono text-xs text-muted-foreground">{confirm.review.branch}</span>
+                {confirm.deleteBranch && confirm.unpushed !== 0 && (
+                  <span role="alert" className="mt-1 block text-destructive">아직 push하지 않은 커밋을 잃을 수 있습니다.</span>
+                )}
+              </span>
+            </label>
+          )}
           {deleteError && (
-            <pre role="alert" className="whitespace-pre-wrap rounded bg-muted p-2 text-xs text-destructive">
+            <pre role="alert" className="max-h-[35dvh] overflow-y-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs text-destructive">
               {deleteError}
             </pre>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-col sm:flex-row sm:flex-wrap">
             <Button
               variant="outline"
+              disabled={deleting}
               onClick={() => {
                 setConfirm(null)
                 setDeleteError(null)
               }}
             >
-              취소
+              {confirm ? '취소' : '닫기'}
             </Button>
+            {confirm && confirm.drafts.size > 0 && (
+              <Button disabled={deleting} onClick={() => void saveAndClose(confirm)}>
+                저장 후 닫기
+              </Button>
+            )}
             {confirm && (
-              <Button variant="destructive" disabled={deleting} onClick={() => void remove(true)}>
-                삭제
+              <Button variant="destructive" disabled={deleting} onClick={() => void remove(confirm)}>
+                {confirm.drafts.size > 0 ? '변경 버리고 삭제' : '삭제'}
               </Button>
             )}
           </DialogFooter>

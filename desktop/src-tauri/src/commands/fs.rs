@@ -555,6 +555,37 @@ pub fn fs_rename(root: String, from: String, to: String) -> Result<(), String> {
     std::fs::rename(src, dst).map_err(|e| e.to_string())
 }
 
+/// 이전 E2E 결과 폴더만 정리한다. 파일·링크·junction은 건드리지 않는다.
+#[tauri::command]
+pub fn cleanup_legacy_e2e(root: String) -> Result<(), String> {
+    fn real_dir(p: &Path) -> bool {
+        let Ok(m) = std::fs::symlink_metadata(p) else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                return false; // FILE_ATTRIBUTE_REPARSE_POINT
+            }
+        }
+        m.is_dir() && !m.is_symlink()
+    }
+
+    let root = guard_root(&root)?;
+    let parent = root.join(".minmo");
+    if !real_dir(root) || !real_dir(&parent) {
+        return Ok(());
+    }
+    let results = parent.join("e2e");
+    if real_dir(&results) {
+        std::fs::remove_dir_all(results).map_err(|e| e.to_string())?;
+    }
+    // 삭제 직전 생긴 파일이나 .git이 있으면 OS가 거부하도록 비재귀 삭제만 쓴다.
+    let _ = std::fs::remove_dir(parent);
+    Ok(())
+}
+
 /// 파일 또는 폴더(하위 포함) 삭제. root 자신은 지우지 않는다. 심볼릭 링크는 링크만 지운다
 #[tauri::command]
 pub fn fs_remove(root: String, rel: String) -> Result<(), String> {
@@ -580,6 +611,49 @@ mod tests {
         let d = tmp(name);
         let s = d.to_string_lossy().into_owned();
         (d, s)
+    }
+
+    #[test]
+    fn legacy_cleanup_keeps_regular_files_and_other_entries() {
+        let (d, root) = root_of("legacy-e2e");
+        let parent = d.join(".minmo");
+        let results = parent.join("e2e");
+        cleanup_legacy_e2e(root.clone()).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(&results, b"user file").unwrap();
+        cleanup_legacy_e2e(root.clone()).unwrap();
+        assert_eq!(std::fs::read(&results).unwrap(), b"user file");
+        std::fs::remove_file(&results).unwrap();
+        for file in ["notes.txt", ".git"] {
+            std::fs::create_dir_all(results.join("output")).unwrap();
+            std::fs::write(parent.join(file), b"keep").unwrap();
+            cleanup_legacy_e2e(root.clone()).unwrap();
+            assert!(!results.exists());
+            assert_eq!(std::fs::read(parent.join(file)).unwrap(), b"keep");
+            std::fs::remove_file(parent.join(file)).unwrap();
+        }
+        cleanup_legacy_e2e(root).unwrap();
+        assert!(!parent.exists());
+        std::fs::remove_dir(d).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_cleanup_does_not_follow_links() {
+        let (d, root) = root_of("legacy-links");
+        let outside = d.join("other");
+        let parent = d.join(".minmo");
+        std::fs::create_dir_all(outside.join("e2e")).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        cleanup_legacy_e2e(root.clone()).unwrap();
+        assert!(outside.join("e2e").exists());
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::create_dir(&parent).unwrap();
+        std::os::unix::fs::symlink(&outside, parent.join("e2e")).unwrap();
+        cleanup_legacy_e2e(root).unwrap();
+        assert!(parent.join("e2e").is_symlink());
+        assert!(outside.join("e2e").exists());
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

@@ -330,7 +330,7 @@ function PeersSection() {
               {syncOn && sync[p.id] && (sync[p.id].at !== null || sync[p.id].error) && (
                 <span className="basis-full pl-6 text-xs text-muted-foreground" data-testid="peer-sync-status">
                   {sync[p.id].error ? (
-                    <span className="text-destructive">동기화하지 못했습니다 — {sync[p.id].error}</span>
+                    <span role="alert" className="break-words text-destructive">동기화하지 못했습니다 — {sync[p.id].error}</span>
                   ) : (
                     <>
                       마지막 동기화 {new Date(sync[p.id].at!).toLocaleTimeString()} · 주고받은 항목 {sync[p.id].moved}개

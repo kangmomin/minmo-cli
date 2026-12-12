@@ -1413,22 +1413,42 @@ async fn kill_sessions(sessions: Vec<PtySession>) -> Result<(), String> {
 /// 원격(ssh) 세션은 이 PC 에서 ssh 만 보이므로 빈 목록이다(원격은 터미널 제목으로 감지한다).
 #[tauri::command]
 pub async fn pty_processes(state: State<'_, PtyState>, id: String) -> Result<Vec<String>, String> {
-    let pid = {
+    // 이전 버전의 원격 화면에서도 쓸 수 있게 단일 요청은 유지한다.
+    let mut result = pty_processes_batch(state, vec![id.clone()]).await?;
+    Ok(result.remove(&id).unwrap_or_default())
+}
+
+/// 터미널마다 OS 프로세스 목록을 새로 읽지 않는다. 잠금은 PID 수집 직후 해제한다.
+#[tauri::command]
+pub async fn pty_processes_batch(
+    state: State<'_, PtyState>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let roots: HashMap<_, _> = {
         let sessions = state.hub.sessions.lock().map_err(err)?;
-        match sessions.get(&id) {
-            Some(s) if s.remote.is_none() => s.proc.child.process_id(),
-            _ => None,
-        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let session = sessions.get(&id)?;
+                if session.remote.is_some() {
+                    return None;
+                }
+                Some((id, session.proc.child.process_id()?))
+            })
+            .collect()
     };
-    match pid {
-        // 프로세스 목록 조회는 잠깐 블로킹된다 — 메인(UI) 스레드에서 하지 않는다
-        Some(pid) => {
-            tauri::async_runtime::spawn_blocking(move || super::procs::descendant_names(pid))
-                .await
-                .map_err(err)?
-        }
-        None => Ok(Vec::new()),
+    if roots.is_empty() {
+        return Ok(HashMap::new());
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        super::procs::ProcessTree::capture().map(|tree| {
+            roots
+                .into_iter()
+                .map(|(id, pid)| (id, tree.descendants(pid)))
+                .collect()
+        })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]

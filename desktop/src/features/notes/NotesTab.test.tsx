@@ -25,9 +25,9 @@ const T2 = '2026-11-09T12:00:02.000Z'
 
 type PutCall = [string, string, string, NotesInput]
 
-function setup(o: { notes?: Notes; putNotes?: ApiClient['putNotes'] } = {}) {
+function setup(o: { notes?: Notes; getNotes?: ApiClient['getNotes']; putNotes?: ApiClient['putNotes'] } = {}) {
   const api = createFakeApi({
-    getNotes: async () => o.notes ?? { body: '', updatedAt: null },
+    getNotes: o.getNotes ?? (async () => o.notes ?? { body: '', updatedAt: null }),
     putNotes: o.putNotes ?? (async (_o, _r, _k, input) => ({ body: input.body, updatedAt: T1 })),
   })
   const deps = makeDeps({ api })
@@ -202,6 +202,24 @@ describe('CT-15 / EC-07 409 다른 기기 수정 모달', () => {
     expect(t.api.putNotes).toHaveBeenCalledTimes(1)
   })
 
+  it('결정을 미루고 편집해도 자동 저장하지 않고, 충돌 확인 후 최신 초안만 보낸다', async () => {
+    const t = setup({ notes: { body: 'old', updatedAt: T0 }, putNotes: conflictOnce() })
+    const el = await editor()
+    await waitFor(() => expect(el).toHaveValue('old'))
+    type(el, 'mine')
+    await advance(1100)
+    fireEvent.click(await screen.findByRole('button', { name: '나중에 결정' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    type(el, 'merged')
+    await advance(2100)
+    expect(t.api.putNotes).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '충돌 확인' }))
+    expect(await screen.findByRole('dialog')).toHaveTextContent('merged')
+    expect(screen.getByRole('dialog')).toHaveTextContent('server body')
+    fireEvent.click(screen.getByRole('button', { name: '내 내용으로 덮어쓰기' }))
+    await waitFor(() => expect(t.puts()[1][3]).toEqual({ body: 'merged', baseUpdatedAt: T2 }))
+  })
+
   it('[내 내용으로 덮어쓰기] → baseUpdatedAt = 서버 updatedAt 으로 재PUT', async () => {
     const t = setup({ notes: { body: 'old', updatedAt: T0 }, putNotes: conflictOnce() })
     const el = await editor()
@@ -213,6 +231,96 @@ describe('CT-15 / EC-07 409 다른 기기 수정 모달', () => {
     await waitFor(() => expect(t.api.putNotes).toHaveBeenCalledTimes(2))
     expect(t.puts()[1][3]).toEqual({ body: 'mine', baseUpdatedAt: T2 })
     await waitFor(() => expect(status()).toHaveAttribute('data-state', 'saved'))
+  })
+})
+
+describe('탭을 떠난 뒤 응답이 도착해도 편집 내용과 상태 보존', () => {
+  it('저장 대기 중에는 이전 저장 표시를 지우고 탭 전환 후 409를 다시 보여 준다', async () => {
+    const pending = deferred<Notes>()
+    const t = setup({
+      putNotes: vi
+        .fn<ApiClient['putNotes']>()
+        .mockResolvedValueOnce({ body: '첫 입력', updatedAt: T1 })
+        .mockReturnValueOnce(pending.promise)
+        .mockResolvedValueOnce({ body: '내 초안 2', updatedAt: T2 }),
+    })
+    const el = await editor()
+    type(el, '첫 입력')
+    await advance(1100)
+    await waitFor(() => expect(status()).toHaveTextContent('저장됨'))
+    type(el, '내 초안 2')
+    expect(status()).toBeEmptyDOMElement()
+    expect(screen.getByText('저장 대기 중')).toBeVisible()
+    t.unmount()
+    expect(t.puts()[1][3]).toEqual({ body: '내 초안 2', baseUpdatedAt: T1 })
+    await act(async () => pending.reject(apiError(409, 'conflict', { current: { body: '동료가 수정함', updatedAt: T2 } })))
+    t.mount()
+    expect(await screen.findByRole('dialog')).toHaveTextContent('내 초안 2')
+    expect(screen.getByRole('dialog')).toHaveTextContent('동료가 수정함')
+    await advance(1500)
+    expect(t.puts()).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '내 내용으로 덮어쓰기' }))
+    await waitFor(() => expect(status()).toHaveTextContent('저장됨'))
+    expect(t.puts()[2][3]).toEqual({ body: '내 초안 2', baseUpdatedAt: T2 })
+    expect(useNoteDraftStore.getState().drafts).toEqual({})
+  })
+
+  it('저장 응답 전에 다시 열고 수정하면 이전 응답이 새 초안을 지우지 않는다', async () => {
+    const first = deferred<Notes>()
+    const t = setup({
+      notes: { body: 'old', updatedAt: T0 },
+      putNotes: vi.fn<ApiClient['putNotes']>().mockReturnValueOnce(first.promise).mockResolvedValueOnce({ body: '최신', updatedAt: T2 }),
+    })
+    type(await editor(), '중간')
+    t.unmount()
+    t.mount()
+    const el = await editor()
+    expect(el).toHaveValue('중간')
+    type(el, '최신')
+    await advance(1100)
+    expect(t.puts()).toHaveLength(1)
+    await act(async () => first.resolve({ body: '중간', updatedAt: T1 }))
+    await waitFor(() => expect(t.puts()).toHaveLength(2))
+    expect(t.puts()[1][3]).toEqual({ body: '최신', baseUpdatedAt: T1 })
+    expect(el).toHaveValue('최신')
+    expect(useNoteDraftStore.getState().drafts).toEqual({})
+  })
+
+  it('탭 전환 중 네트워크 오류가 나면 원래 base로 다시 저장할 수 있다', async () => {
+    const t = setup({
+      notes: { body: 'old', updatedAt: T0 },
+      putNotes: vi
+        .fn<ApiClient['putNotes']>()
+        .mockRejectedValueOnce(apiError(0, 'network_error'))
+        .mockResolvedValueOnce({ body: '보관', updatedAt: T2 }),
+    })
+    type(await editor(), '보관')
+    t.unmount()
+    await waitFor(() => expect(useSessionStore.getState().status).toBe('offline'))
+    act(() => useSessionStore.getState().setStatus('online'))
+    t.mount()
+    expect(await editor()).toHaveValue('보관')
+    await advance(1200)
+    expect(t.puts()).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '다시 저장' }))
+    await waitFor(() => expect(status()).toHaveTextContent('저장됨'))
+    expect(t.puts()[1][3]).toEqual({ body: '보관', baseUpdatedAt: T0 })
+  })
+
+  it('첫 GET 오류는 로딩을 끝내고 재시도 성공 후에만 편집기를 연다', async () => {
+    const t = setup({
+      getNotes: vi
+        .fn<ApiClient['getNotes']>()
+        .mockRejectedValueOnce(apiError(400, 'invalid_issue_key'))
+        .mockResolvedValueOnce({ body: '서버 본문', updatedAt: T0 }),
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('이슈 번호')
+    expect(screen.queryByText('불러오는 중…')).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '다시 시도' }))
+    expect(await editor()).toHaveValue('서버 본문')
+    expect(t.api.getNotes).toHaveBeenCalledTimes(2)
+    expect(t.puts()).toHaveLength(0)
   })
 })
 

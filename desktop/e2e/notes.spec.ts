@@ -48,3 +48,41 @@ test('서버 미연결 → OfflineBanner + 메모 편집 비활성', async ({ pa
   await expect(page.getByTestId('offline-banner')).toBeVisible({ timeout: 5000 })
   await expect(page.getByRole('textbox', { name: '메모' })).toBeDisabled()
 })
+
+test('메모 조회 실패 후 다시 열고, 다른 탭에서 도착한 충돌 응답을 복귀 시 해결한다', async ({ page }) => {
+  let initial = true
+  let writes = 0
+  await routeServer(page, (req, path) => {
+    if (!path.endsWith('/notes')) return
+    if (req.method() === 'GET' && initial) {
+      initial = false
+      return { status: 400, body: { error: 'invalid_issue_key' } }
+    }
+    if (req.method() === 'PUT' && ++writes === 1) {
+      return { status: 409, body: { error: 'conflict', body: '다른 컴퓨터의 수정', updatedAt: '2026-11-09T12:00:09.000Z' } }
+    }
+  })
+  await routeGitHub(page)
+  await login(page)
+  const editor = await openNotes(page)
+  await expect(page.getByRole('alert')).toContainText('이슈 번호')
+  await page.getByRole('button', { name: '다시 시도', exact: true }).click()
+  await editor.fill('탭을 닫기 전에 입력한 내용')
+  await page.getByRole('tab', { name: '변경', exact: true }).click()
+  await expect.poll(() => writes).toBe(1)
+  await page.getByRole('tab', { name: '메모', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '다른 기기에서 수정됨' })
+  await expect(dialog).toContainText('탭을 닫기 전에 입력한 내용')
+  await expect(dialog).toContainText('다른 컴퓨터의 수정')
+  await page.setViewportSize({ width: 320, height: 568 })
+  await expect.poll(() => dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  const reopen = page.getByRole('button', { name: '충돌 확인' })
+  await expect(reopen).toBeFocused()
+  await reopen.click()
+  await dialog.getByRole('button', { name: '내 내용으로 덮어쓰기' }).click()
+  await expect(editor).toHaveValue('탭을 닫기 전에 입력한 내용')
+  await expect(page.getByTestId('notes-status')).toHaveAttribute('data-state', 'saved')
+  expect(writes).toBe(2)
+})

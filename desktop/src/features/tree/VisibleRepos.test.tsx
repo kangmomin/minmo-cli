@@ -71,13 +71,16 @@ describe('트리 필터', () => {
   it('#119 ★기타 worktree 때문에 보이던 숨긴 저장소는 그 worktree 를 지우면 사라진다', async () => {
     useUiStore.setState({
       expanded: { 'org:Acme': true, 'org:zed': true, 'repo:zed/tools': true },
-      worktreePathMap: { [worktreeId('zed', 'tools', 'etc')]: { path: '/w/etc', branch: 'etc' } },
+      worktreePathMap: { [worktreeId('zed', 'tools', 'etc')]: { path: '/w/etc', main: '/w/_main', branch: 'etc' } },
     })
     const api = createFakeApi({ getVisibleRepos: async () => ({ repos: ['acme/*'], updatedAt: '2026-11-10T00:00:00.000Z' }) })
     const github = createFakeGitHub({ listOwners: async () => [ACME, ZED], listRepos: async (o) => REPOS[o.login] ?? [] })
-    // 변경·미push 없음 → 확인 없이 지운다. 메인 clone 은 git 이 알려 준다(설정 조회 없음)
     const fake = createFakeTauri({
-      gitRun: async (args) => (args.includes('rev-list') ? ok('0\n') : args.includes('--git-common-dir') ? ok('/w/_main/.git\n') : ok()),
+      gitRun: async (args) => {
+        if (args.includes('--show-toplevel')) return ok(`/w/etc\n/w/_main/.git\n${'a'.repeat(40)}\n`)
+        if (args.includes('list')) return ok(`worktree /w/etc\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/etc\n`)
+        return args.includes('rev-list') ? ok('0\n') : ok()
+      },
     })
     renderWithDeps(
       <TooltipProvider>
@@ -92,6 +95,10 @@ describe('트리 필터', () => {
     // 펼친 저장소는 zed/tools 하나뿐 — ★기타 행도 하나다
     fireEvent.contextMenu(await screen.findByTestId('issue-row-etc'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'worktree 삭제' }))
+    const confirm = within(await screen.findByRole('dialog'))
+    expect(confirm.getByRole('checkbox', { name: /로컬 브랜치도 삭제/ })).not.toBeChecked()
+    expect(screen.getByTestId('repo-node-zed/tools')).toBeInTheDocument()
+    fireEvent.click(confirm.getByRole('button', { name: '삭제' }))
     await waitFor(() => expect(screen.queryByTestId('repo-node-zed/tools')).toBeNull())
   })
 })
