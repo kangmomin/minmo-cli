@@ -13,7 +13,7 @@ describe('버전 표시', () => {
   it('앱 버전을 보이고, 누르면 업데이트 확인이 있는 설정을 연다', async () => {
     const { tauri } = createFakeTauri({ appVersion: async () => '0.8.1' })
     renderWithDeps(<AppVersion />, makeDeps({ tauri }))
-    const badge = await screen.findByRole('button', { name: '버전 0.8.1 — 업데이트 확인 열기' })
+    const badge = await screen.findByRole('button', { name: '버전 v0.8.1 — 업데이트 확인 열기' })
     expect(badge).toHaveTextContent('v0.8.1')
     await userEvent.setup().click(badge)
     expect(useServerStore.getState().settingsOpen).toBe(true)

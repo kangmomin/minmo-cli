@@ -7,7 +7,7 @@ import { bindSharedStores } from '../../store/shared'
 import { useUiStore } from '../../store/ui'
 
 /** 호스트가 허용 목록으로 이미 걸렀지만(remote.rs ALLOWED), 화면에서도 이 PC 전용 호출은 실행하지 않는다 */
-const NEVER = /^(on[A-Z]|remote|keychain|jev|server|app|openDir$|openUrl$|pickFolder$|notify$|windowOpen$|sshHostSave$|sshHostRemove$|runtime$)/
+const NEVER = /^(on[A-Z]|remote|ptyNetworkRestored$|keychain|jev|server|app|openDir$|openUrl$|pickFolder$|notify$|windowOpen$|sshHostSave$|sshHostRemove$|runtime$)/
 
 export async function runRemoteCall(tauri: TauriApi, method: string, args: unknown[]): Promise<unknown> {
   // 객체가 직접 가진 메서드만 — constructor·toString 같은 상속된 이름은 부르지 않는다
@@ -68,9 +68,16 @@ export function useSharedTerminals(tauri: TauriApi) {
     /** 이 훅이 채운 항목 — 터미널이 사라지면 이것만 지운다(화면이 직접 연 터미널은 그 화면이 관리한다) */
     const mine = new Map<string, string>()
     let disposed = false
-    const sync = async () => {
+    let syncing = false
+    let requested = 0
+    const sync = async (force = false) => {
+      if (syncing && !force) return
+      syncing = true
+      const version = ++requested
       const list = await tauri.ptyList().catch(() => null)
-      if (disposed || !list) return
+      if (disposed || version !== requested) return
+      syncing = false
+      if (!list) return
       const alive = new Map(list.flatMap((p) => (p.key ? [[p.key, p.id] as const] : [])))
       useUiStore.setState((s) => {
         let next = s.terminalIds
@@ -79,25 +86,32 @@ export function useSharedTerminals(tauri: TauriApi) {
           if (v === undefined) delete next[k]
           else next[k] = v
         }
-        for (const [key, id] of alive) {
-          if (!(key in s.terminalIds)) {
-            set(key, id)
-            mine.set(key, id)
-          }
-        }
         for (const [key, id] of mine) {
           if (alive.get(key) !== id) {
             if (s.terminalIds[key] === id) set(key, undefined)
             mine.delete(key)
           }
         }
+        for (const [key, id] of alive) {
+          if (!(key in next)) {
+            set(key, id)
+            mine.set(key, id)
+          }
+        }
         return next === s.terminalIds ? s : { terminalIds: next }
       })
     }
+    const resume = () => {
+      if (ownsAppTasks(tauri)) void tauri.ptyNetworkRestored().catch(() => undefined)
+    }
+    window.addEventListener('online', resume)
     void sync()
+    const unresync = tauri.onRemoteResync?.(() => void sync(true))
     const timer = setInterval(() => void sync(), TERMINAL_POLL_MS)
     return () => {
       disposed = true
+      window.removeEventListener('online', resume)
+      unresync?.()
       clearInterval(timer)
     }
   }, [tauri])

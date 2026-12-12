@@ -209,6 +209,16 @@ describe('AX-08 WorktreeSetupLog live region', () => {
     )
   }
 
+  it('스크립트 없는 복사 실패도 완료 후 접힌 로그로 확인한다', async () => {
+    useSetupStore.setState({ logs: { [ID]: [entry(1, { step: 'ignored', status: 'error', message: '복사 오류 상세' })] } })
+    renderLog()
+    expect(screen.getByRole('alert')).toHaveTextContent('복사하지 못했습니다')
+    const button = screen.getByRole('button', { name: '준비 로그' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(button)
+    expect(screen.getByText(/복사 오류 상세/)).toBeVisible()
+  })
+
   it('진행 요약은 role=status, 접기 버튼은 aria-expanded', async () => {
     const user = userEvent.setup()
     useSetupStore.setState({ open: { [ID]: { phase: 'opening' } }, logs: { [ID]: [entry(1, { step: 'clone', status: 'start' })] } })
@@ -305,15 +315,9 @@ describe('CR-12 로그 줄 key 는 seq — 상한 slice 후에도 기존 줄 DOM
 })
 
 describe('CR-13(b) 접었다 다시 펼치면 맨 아래로 스크롤', () => {
-  const original = Element.prototype.scrollIntoView
-  afterEach(() => {
-    Element.prototype.scrollIntoView = original
-  })
-
-  it('다시 펼칠 때 로그 끝(bottom 앵커)으로 scrollIntoView, 접힌 동안에는 호출하지 않는다', async () => {
+  it('로그 패널만 맨 아래로 이동하고, 접힌 동안에는 작업 화면을 움직이지 않는다', async () => {
     const user = userEvent.setup()
-    const scroll = vi.fn()
-    Element.prototype.scrollIntoView = scroll
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(480)
     useSetupStore.setState({ open: { [ID]: { phase: 'opening' } }, logs: { [ID]: [entry(1, { step: 'clone', status: 'start' })] } })
     renderWithDeps(
       <WorktreeProvider>
@@ -321,17 +325,19 @@ describe('CR-13(b) 접었다 다시 펼치면 맨 아래로 스크롤', () => {
       </WorktreeProvider>,
       makeDeps(),
     )
-    const mounted = scroll.mock.calls.length
-    expect(mounted).toBeGreaterThan(0)
-
-    await user.click(screen.getByRole('button', { name: '준비 로그' }))
-    expect(scroll.mock.calls.length).toBe(mounted)
-
-    await user.click(screen.getByRole('button', { name: '준비 로그' }))
-    expect(scroll.mock.calls.length).toBe(mounted + 1)
-    expect(scroll).toHaveBeenLastCalledWith({ block: 'end' })
-    const anchor = scroll.mock.contexts.at(-1) as HTMLElement
-    expect(anchor.parentElement).toHaveAttribute('id', screen.getByRole('button', { name: '준비 로그' }).getAttribute('aria-controls'))
+    const toggle = screen.getByRole('button', { name: '준비 로그' })
+    const panel = () => document.getElementById(toggle.getAttribute('aria-controls')!)
+    try {
+      expect(panel()?.scrollTop).toBe(480)
+      await user.click(toggle)
+      expect(panel()).toBeNull()
+      height.mockReturnValue(840)
+      await user.click(toggle)
+      expect(panel()?.scrollTop).toBe(840)
+      expect(panel()?.parentElement?.scrollTop).toBe(0)
+    } finally {
+      height.mockRestore()
+    }
   })
 })
 

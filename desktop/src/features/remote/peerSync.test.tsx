@@ -75,12 +75,21 @@ describe('planSync: 어느 쪽에 무엇을 보낼지', () => {
     expect(planSync(doc([], [global('a/{number}', 100)]), doc(), 0, NAMES)).toMatchObject({ toMine: doc(), toTheirs: doc() })
   })
 
-  it('합친 메모가 크기 상한(1MiB)을 넘으면 충돌 사본을 붙이지 않고 나중 것만 쓴다', () => {
-    const big = 'x'.repeat(700_000)
-    const p = planSync(doc([note('1', big + 'a', 200)]), doc([note('1', big + 'b', 300)]), 100, NAMES)
-    expect(p.conflicts).toBe(0)
-    expect(p.toMine.notes[0].body).toBe(big + 'b')
-    expect(p.toTheirs.notes).toEqual([])
+  it.each([-1, 0, 1])('한글과 충돌 머리줄 포함 1 MiB 경계(%i 바이트)에서 안전하게 처리한다', (offset) => {
+    const mine = '가'.repeat(175_000)
+    const bytes = new TextEncoder().encode(conflictHeader(NAMES.mine, 200) + mine).length
+    const theirs = 'x'.repeat(1_048_576 - bytes + offset)
+    const p = planSync(doc([note('1', mine, 200)]), doc([note('1', theirs, 300)]), 100, NAMES)
+    expect(p.conflicts).toBe(1)
+    if (offset > 0) {
+      expect(p.blocked).toEqual(['acme/app#1'])
+      expect(p.toMine.notes).toEqual([])
+      expect(p.toTheirs.notes).toEqual([])
+    } else {
+      expect(p.blocked).toBeUndefined()
+      expect(p.toMine.notes[0].body).toBe(theirs + conflictHeader(NAMES.mine, 200) + mine)
+      expect(p.toTheirs.notes).toEqual(p.toMine.notes)
+    }
   })
 })
 
@@ -117,6 +126,16 @@ describe('syncWithPeer: 한 번 맞추기', () => {
   }
   const myApi = (mine: SyncDoc, skipped = 0) => ({ syncExport: vi.fn(async () => mine), syncImport: vi.fn(async (_doc: SyncDoc) => ({ settings: 0, notes: 0, skipped })) })
   const P = { id: 'p1', name: '회사 PC' }
+
+  it('합칠 수 없는 충돌이 있으면 두 PC 모두 쓰지 않고 마지막 동기화 시각도 유지한다', async () => {
+    localStorage.setItem('minmo-peer-sync', JSON.stringify({ p1: 100 }))
+    const p = peer(doc([note('1', 'a'.repeat(540_000), 200), note('2', 'other', 150)]))
+    const api = myApi(doc([note('1', 'b'.repeat(540_000), 300), note('3', 'new', 140)]))
+    await expect(syncWithPeer(P, p.conn, { api })).rejects.toThrow(/acme\/app#1.*1 MiB/)
+    expect(p.imported).toEqual([])
+    expect(api.syncImport).not.toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem('minmo-peer-sync')!)).toEqual({ p1: 100 })
+  })
 
   it('메모는 필요한 쪽에만 보내고, 저장소 목록을 서로 더한다(그 PC 의 다른 값은 건드리지 않는다)', async () => {
     useReposStore.setState({ added: ['me/mine'] })

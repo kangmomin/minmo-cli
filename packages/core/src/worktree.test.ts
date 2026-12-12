@@ -121,6 +121,7 @@ async function simGit(sim: Sim, args: string[], opts?: RunOptions): Promise<CmdR
       return ok()
     }
     case 'rev-parse': {
+      if (a.includes('--show-toplevel') && a.includes('HEAD') && cwd) return ok(`${cwd}\n${MAIN}/.git\n${sim.heads?.[cwd]?.[0] ?? HASH}\n`)
       if (a.includes('--is-bare-repository')) return sim.failBare ? fail(sim.failBare, 128) : ok(sim.mainCheckedOut ? 'false\n' : 'true\n')
       if (a.includes('--git-dir')) {
         return cwd === MAIN && sim.existing.has(MAIN) && sim.mainIsRepo ? ok('.git\n') : fail('fatal: not a git repository', 128)
@@ -143,6 +144,10 @@ async function simGit(sim: Sim, args: string[], opts?: RunOptions): Promise<CmdR
         .filter((b) => pats.length === 0 || pats.some((p) => p === b || p === `refs/heads/${b}`))
         .map((b) => `${HASH}\trefs/heads/${b}`)
       return ok(lines.join('\n'))
+    }
+    case 'update-ref': {
+      if (a.includes('-d') && a.at(-1) === HASH) sim.local.delete(a.at(-2)!.slice('refs/heads/'.length))
+      return ok()
     }
     case 'branch': {
       if (a.includes('-d') || a.includes('-D')) {
@@ -203,7 +208,7 @@ async function simGit(sim: Sim, args: string[], opts?: RunOptions): Promise<CmdR
     case 'remote':
       return sim.noOrigin ? fail("error: No such remote 'origin'", 2) : ok('https://github.com/MyOrg/Repo-A.git\n')
     case 'symbolic-ref':
-      if (a.includes('HEAD')) return ok(`${sim.head ?? 'main'}\n`)
+      if (a.includes('HEAD')) return ok(`${a.includes('--short') ? '' : 'refs/heads/'}${sim.head ?? 'main'}\n`)
       return sim.noOrigin || sim.noOriginHead ? fail('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref', 128) : ok('origin/main\n')
     case 'sparse-checkout':
       return sim.failSparse ? fail(sim.failSparse, 128) : ok()
@@ -241,6 +246,7 @@ type SetupOpts = {
   scriptRun?: (req: { runId: string; cwd: string; script: string; env: Record<string, string> }) => Promise<ScriptRunResult>
   scriptCancel?: (runId: string) => Promise<void>
   entries?: [string, WorktreeEntry][]
+  onReady?: (issueId: string, entry: WorktreeEntry) => void
   copyTree?: (src: string, dst: string) => Promise<number>
   copyPaths?: (src: string, dst: string, rels: string[], skipNames: string[]) => Promise<number>
   localDirFor?: (main: string) => string | undefined
@@ -297,6 +303,7 @@ function setup(o: SetupOpts = {}) {
     home: o.home ?? HOME,
     platform: o.platform ?? 'linux',
     onLog: (e) => logs.push(e),
+    onReady: o.onReady,
     newRunId: () => `run-${++n}`,
     ...(o.localDirFor ? { localDirFor: o.localDirFor } : {}),
     ...(o.baseDir ? { baseDir: () => o.baseDir } : {}),
@@ -351,7 +358,7 @@ describe('openIssue — AC-05 전역 기본 설정, 미clone 저장소', () => {
     expect(res).toMatchObject({ issueId: ID42, path: WT42, branch: BR42, created: true, pathChanged: false })
     expect(res.script.status).toBe('skipped')
     expect(t.tauri.scriptRun).not.toHaveBeenCalled()
-    expect(t.pathStore.set).toHaveBeenCalledWith(ID42, { path: WT42, branch: BR42 })
+    expect(t.pathStore.set).toHaveBeenCalledWith(ID42, { path: WT42, branch: BR42, main: MAIN })
   })
 
   it('순서: clone → fetch → worktree prune → worktree add', async () => {
@@ -449,7 +456,7 @@ describe('openIssue — AC-07 ★기타', () => {
     expect(res.branch).toBe('etc')
     expect(res.path).toBe('/home/u/minmo-workspaces/MyOrg/Repo-A/etc')
     expect(t.find(t.isAdd)[0]).toContain('/home/u/minmo-workspaces/MyOrg/Repo-A/etc')
-    expect(t.pathStore.set).toHaveBeenCalledWith(worktreeId('MyOrg', 'Repo-A', 'etc'), { path: res.path, branch: 'etc' })
+    expect(t.pathStore.set).toHaveBeenCalledWith(worktreeId('MyOrg', 'Repo-A', 'etc'), { path: res.path, branch: 'etc', main: MAIN })
   })
 
   it('etcBranchName 설정값을 따른다', async () => {
@@ -597,7 +604,7 @@ describe('openIssue — 생성 후 스크립트 (AC-16, EC-19, EC-21)', () => {
     expect(res).toMatchObject({ path: WT42, created: true, script: { status: 'failed', exitCode: 3 } })
     expect(t.find(t.isRemove)).toHaveLength(0)
     expect(t.tauri.removeDir).not.toHaveBeenCalled()
-    expect(t.pathStore.set).toHaveBeenCalledWith(ID42, { path: WT42, branch: BR42 })
+    expect(t.pathStore.set).toHaveBeenCalledWith(ID42, { path: WT42, branch: BR42, main: MAIN })
   })
 
   it('EC-21 실행 중 취소 → scriptCancel(runId), cancelled, worktree 유지', async () => {
@@ -920,6 +927,52 @@ describe('openIssue — 무시된 파일(.env 등) 가져오기', () => {
     expect(t.logs).toContainEqual({ issueId: ID42, step: 'ignored', status: 'ok', message: '가져올 무시된 파일 없음 (발견 1항목 · 제외 1항목)' })
   })
 
+  it('보관 파일과 무시된 파일이 모두 준비되면 스크립트가 끝나기 전에도 사용할 수 있다', async () => {
+    const script = deferred<ScriptRunResult>()
+    const order: string[] = []
+    const t = setup({
+      mainExists: true,
+      values: { ...ON, postCreateScriptPosix: 'npm ci' },
+      sim: { mainCheckedOut: true, ignored: { [MAIN]: '.env\0' } },
+      copyTree: async () => {
+        order.push('local')
+        return 1
+      },
+      copyPaths: async () => {
+        order.push('ignored')
+        return 1
+      },
+      onReady: (id, entry) => {
+        expect(id).toBe(ID42)
+        expect(entry.path).toBe(WT42)
+        order.push('ready')
+      },
+      scriptRun: async () => {
+        order.push('script')
+        return script.promise
+      },
+    })
+    const opening = t.svc.openIssue(ISSUE42)
+    await vi.waitFor(() => expect(order).toEqual(['local', 'ignored', 'ready', 'script']))
+    script.resolve({ exitCode: 2, cancelled: false })
+    expect((await opening).script).toEqual({ status: 'failed', exitCode: 2 })
+    expect(t.store.get(ID42)?.path).toBe(WT42)
+  })
+
+  it('보관 파일 복사 도중에도 삭제는 복사 완료를 기다린다', async () => {
+    const gate = deferred<number>()
+    const t = setup({ copyTree: () => gate.promise, values: { postCreateScriptPosix: 'npm ci' } })
+    const opening = t.svc.openIssue(ISSUE42)
+    await vi.waitFor(() => expect(t.tauri.copyTree).toHaveBeenCalled())
+    const deleting = t.svc.deleteWorktree(ISSUE42, { confirmed: true })
+    await vi.waitFor(() => expect(t.tauri.ptyKillByCwd).toHaveBeenCalled())
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    gate.resolve(1)
+    expect((await deleting).status).toBe('deleted')
+    expect((await opening).script.status).toBe('skipped')
+    expect(t.tauri.scriptRun).not.toHaveBeenCalled()
+  })
+
   it('복사 중 삭제: 삭제는 복사가 끝나기를 기다리고, 삭제된 worktree 에서는 생성 후 스크립트를 돌리지 않는다', async () => {
     const gate = deferred<number>()
     const order: string[] = []
@@ -979,20 +1032,93 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
     expect(remove[0]).toContain(P)
     expect(t.tauri.ptyKillByCwd).toHaveBeenCalledWith(P)
     expect(t.tauri.ptyKillByCwd.mock.invocationCallOrder[0]).toBeLessThan(t.callOrder(t.isRemove))
-    const del = t.find((a) => a[0] === 'branch' && (a.includes('-d') || a.includes('-D')))
+    const del = t.find((a) => a[0] === 'update-ref')
     expect(del).toHaveLength(1)
-    expect(del[0]).toContain(BR42)
-    expect(t.callOrder(t.isRemove)).toBeLessThan(t.callOrder((a) => a[0] === 'branch' && (a.includes('-d') || a.includes('-D'))))
+    expect(del[0]).toEqual(['update-ref', '--no-deref', '-d', `refs/heads/${BR42}`, HASH])
+    expect(remove[0]).not.toContain('--force')
+    expect(t.callOrder(t.isRemove)).toBeLessThan(t.callOrder((a) => a[0] === 'update-ref'))
     expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
+  })
+
+  it.each(['other', ''])('기존 작업 폴더의 브랜치가 달라지거나 분리됨(%s) → 승인해도 삭제하지 않는다', async (branch) => {
+    const t = setupDelete({ worktrees: new Map([[P, branch]]) })
+    if (branch) {
+      expect((await t.svc.openIssue(ISSUE42)).branch).toBe(branch)
+      expect(t.store.get(ID42)?.branch).toBe(BR42)
+    }
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).rejects.toMatchObject({ code: 'worktree_changed' })
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
+    expect(t.sim.local.has(BR42)).toBe(true)
+  })
+
+  it('확인창을 띄운 뒤 커밋이 바뀌면 기존 확인으로 지우지 않는다', async () => {
+    const t = setupDelete({ unpushed: 1 })
+    const first = await t.svc.deleteWorktree(ISSUE42)
+    if (first.status !== 'needs_confirmation') throw new Error('삭제 확인 필요')
+    t.sim.heads = { [P]: ['b'.repeat(40), 10] }
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true, review: first.review })).rejects.toMatchObject({
+      code: 'worktree_changed',
+    })
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
+  })
+
+  it('터미널 종료를 기다리는 동안 생긴 변경을 버리지 않는다', async () => {
+    const t = setupDelete()
+    t.tauri.ptyKillByCwd.mockImplementation(async () => {
+      t.sim.dirty = ['?? new.txt']
+      return 0
+    })
+    await expect(t.svc.deleteWorktree(ISSUE42)).rejects.toMatchObject({ code: 'worktree_changed' })
+    expect(t.find(t.isRemove)).toHaveLength(0)
+  })
+
+  it('검사한 ID로 브랜치를 지우지 못하면 이미 지운 작업 폴더와 남은 브랜치를 구분한다', async () => {
+    const t = setupDelete()
+    t.tauri.gitRun.mockImplementation(async (args, opts) =>
+      args.includes('update-ref') ? fail('ref changed', 1) : simGit(t.sim, args, opts),
+    )
+    await expect(t.svc.deleteWorktree(ISSUE42)).resolves.toEqual({ status: 'deleted', retainedBranch: BR42 })
+    expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
+    expect(t.sim.local.has(BR42)).toBe(true)
   })
 
   it('EC-15 미커밋·미push 개수 경고 → 확인 전에는 아무것도 지우지 않음', async () => {
     const t = setupDelete({ dirty: [' M src/a.ts', '?? b.txt'], unpushed: 3 })
     await expect(t.svc.inspect(ISSUE42)).resolves.toEqual({ uncommitted: 2, unpushed: 3 })
-    await expect(t.svc.deleteWorktree(ISSUE42)).resolves.toEqual({ status: 'needs_confirmation', uncommitted: 2, unpushed: 3 })
+    await expect(t.svc.deleteWorktree(ISSUE42)).resolves.toMatchObject({
+      status: 'needs_confirmation',
+      uncommitted: 2,
+      unpushed: 3,
+      review: { head: HASH, branch: BR42 },
+    })
     expect(t.find(t.isRemove)).toHaveLength(0)
     expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
     expect(t.pathStore.delete).not.toHaveBeenCalled()
+  })
+
+  it('경로가 같은 다른 저장소를 가리키면 터미널과 폴더를 그대로 둔다', async () => {
+    const t = setupDelete()
+    const run = t.tauri.gitRun.getMockImplementation()!
+    t.tauri.gitRun.mockImplementation(async (args, opts) =>
+      args.includes('--show-toplevel') ? ok(`${P}\n/other/.git\n${HASH}\n`) : run(args, opts),
+    )
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).rejects.toMatchObject({ code: 'worktree_changed' })
+    expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
+    expect(t.find(t.isRemove)).toEqual([])
+  })
+
+  it('폴더만 삭제할 때는 로컬 브랜치와 미push 커밋을 남긴다', async () => {
+    const t = setupDelete({ unpushed: 2 })
+    const prompt = await t.svc.deleteWorktree(ISSUE42)
+    if (prompt.status !== 'needs_confirmation') throw new Error('확인 필요')
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true, review: prompt.review, deleteBranch: false })).resolves.toEqual({
+      status: 'deleted',
+    })
+    expect(t.find(t.isRemove)).toHaveLength(1)
+    expect(t.find((a) => a[0] === 'update-ref')).toHaveLength(0)
+    expect(t.sim.local.has(BR42)).toBe(true)
   })
 
   it('EC-15 확인 후(confirmed) 진행', async () => {
@@ -1010,7 +1136,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
     await expect(t.svc.deleteWorktree(ETC, { confirmed: true })).resolves.toEqual({ status: 'deleted' })
     expect(t.tauri.ptyKillByCwd).toHaveBeenCalledWith(PE)
     expect(t.find(t.isRemove)[0]).toContain(PE)
-    expect(t.find((a) => a[0] === 'branch' && a.includes('-D'))[0]).toContain('etc')
+    expect(t.find((a) => a[0] === 'update-ref')[0]).toEqual(['update-ref', '--no-deref', '-d', 'refs/heads/etc', HASH])
     expect(t.pathStore.delete).toHaveBeenCalledWith(IDE)
   })
 
@@ -1042,7 +1168,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
       })
       return t
     }
-    const isBranchDelete = (a: string[]) => a[0] === 'branch' && (a.includes('-d') || a.includes('-D'))
+    const isBranchDelete = (a: string[]) => a[0] === 'update-ref' || (a[0] === 'branch' && a.includes('-D'))
 
     /** pred 에 맞는 git 호출만 result 로 바꾼다(앞의 -c 옵션은 a 에 남아 있다) */
     function override(t: ReturnType<typeof setupRemove>, pred: (a: string[], cwd?: string) => boolean, result: () => CmdResult) {
@@ -1071,7 +1197,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
       await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).resolves.toEqual({ status: 'deleted' })
       expect(t.tauri.removeDir).toHaveBeenCalledWith(P)
       expect(t.sim.existing.has(P)).toBe(false)
-      expect(t.find(isBranchDelete)[0]).toContain(BR42)
+      expect(t.find(isBranchDelete)[0]).toContain(`refs/heads/${BR42}`)
       expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
     })
 
@@ -1084,9 +1210,9 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
 
     it('재시도: 전부터 등록이 없던 경로(is not a working tree)·저장소 밖 → 남은 폴더를 지우고 삭제 완료', async () => {
       const t = setupRemove(notAWorktree, { worktrees: new Map() })
-      await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).resolves.toEqual({ status: 'deleted' })
+      await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).resolves.toEqual({ status: 'deleted', retainedBranch: BR42 })
       expect(t.tauri.removeDir).toHaveBeenCalledWith(P)
-      expect(t.find(isBranchDelete)[0]).toContain(BR42)
+      expect(t.find(isBranchDelete)).toHaveLength(0)
       expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
     })
 
@@ -1115,7 +1241,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
     it('재시도: 경로가 없음(cannot change to) → 기록만 정리하고 삭제 완료', async () => {
       const t = setupRemove(notAWorktree, { worktrees: new Map() })
       override(t, isProbe, () => fail(`fatal: cannot change to '${P}': No such file or directory`, 128))
-      await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).resolves.toEqual({ status: 'deleted' })
+      await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).resolves.toEqual({ status: 'deleted', retainedBranch: BR42 })
       expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
     })
 
@@ -1142,7 +1268,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
       await expectKept(t)
     })
 
-    it('삭제 전 등록 여부 불명(list 실패) → 첫 삭제로 보지 않고 저장소 검사를 거친다', async () => {
+    it('삭제 전 등록 여부 불명(list 실패) → 삭제하지 않는다', async () => {
       const t = setupRemove(junctionFailure)
       listFailsAt(t, 1)
       insideRepo(t, `${HOME}/.git`)
@@ -1151,7 +1277,7 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
 
     it('실패 후 등록 여부 불명(list 실패) → 지우지 않음', async () => {
       const t = setupRemove(junctionFailure)
-      listFailsAt(t, 2)
+      listFailsAt(t, 3)
       await expectKept(t)
     })
 

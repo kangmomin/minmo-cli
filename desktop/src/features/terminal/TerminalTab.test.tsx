@@ -4,6 +4,7 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 
+import { RemoteDisconnected } from '../../lib/remoteConnection'
 import type { PtyDataEvent, PtyFound, PtyLink, PtyLinkEvent, PtyResizedEvent, RemotePty, SshProbe, TauriApi } from '../../lib/tauri'
 import { createFakeTauri, deferred, flush } from '../../test/fakes'
 import { LAUNCH_DELAY_MS, cancelLaunch, launchResult, queueLaunch, resetLaunchQueue } from '../agents/launchQueue'
@@ -1175,6 +1176,82 @@ describe('함께 쓰는 터미널 — 이미 떠 있는 터미널에 붙기(원�
     // 입력은 그 터미널로 간다
     act(() => xterm.instances[0].dataHandler?.('ls\r'))
     expect(t.tauri.ptyWrite).toHaveBeenCalledWith('pty-9', 'ls\r')
+  })
+
+  it('연결이 끊겨도 셸을 종료하지 않고, 마지막 위치부터 한 번만 복구하며 입력을 다시 보내지 않는다', async () => {
+    const data = emitter<PtyDataEvent>()
+    const snapshot = deferred<PtyFound | null>()
+    let recover!: (same: boolean) => void
+    const t = setup({
+      runtime: 'remote',
+      onPtyData: data.on,
+      onRemoteResync: (cb) => {
+        recover = cb
+        return () => {}
+      },
+      ptyFind: async () => FOUND,
+    })
+    await vi.waitFor(() => expect(xterm.instances[0].written).toEqual([FOUND.scrollback]))
+    const term = xterm.instances[0]
+    t.tauri.ptyWrite.mockRejectedValueOnce(new RemoteDisconnected('lost'))
+    await act(async () => {
+      data.emit({ id: FOUND.id, data: 'x', end: 101 })
+      term.dataHandler?.('run\r')
+      await flush()
+    })
+    expect(screen.queryByText('터미널 세션이 종료되었습니다')).toBeNull()
+    t.tauri.ptyFind.mockReturnValueOnce(snapshot.promise)
+    act(() => {
+      recover(true)
+      term.dataHandler?.('not ready')
+      data.emit({ id: FOUND.id, data: '빠짐', end: 107 })
+      data.emit({ id: FOUND.id, data: '→', end: 110 })
+    })
+    expect(t.tauri.ptyFind).toHaveBeenLastCalledWith(`${A.issueId}::1`, { id: FOUND.id, offset: 101, cols: 120, rows: 40 })
+    expect(term.written).toEqual([FOUND.scrollback, 'x'])
+    expect(await screen.findByText(/복구 중에는 입력/)).toBeInTheDocument()
+    await act(async () => {
+      snapshot.resolve({ ...FOUND, offset: 107, resumed: true, scrollback: '빠짐' })
+      await flush()
+    })
+    act(() => data.emit({ id: FOUND.id, data: '→', end: 110 }))
+    expect(screen.queryByText(/복구 중에는 입력/)).toBeNull()
+    expect(term.written).toEqual([FOUND.scrollback, 'x', '빠짐', '→'])
+    expect(t.tauri.ptyWrite).toHaveBeenCalledTimes(1)
+    expect(t.tauri.ptySpawn).not.toHaveBeenCalled()
+    expect(t.tauri.ptyKill).not.toHaveBeenCalled()
+    act(() => term.dataHandler?.('new'))
+    expect(t.tauri.ptyWrite).toHaveBeenLastCalledWith(FOUND.id, 'new')
+  })
+
+  it('호스트가 재시작되면 이전 위치를 보내지 않고, 그 사이 끝난 터미널은 자동으로 다시 만들지 않는다', async () => {
+    let recover!: (same: boolean) => void
+    const t = setup({
+      runtime: 'remote',
+      ptyFind: async () => FOUND,
+      onRemoteResync: (cb) => {
+        recover = cb
+        return () => {}
+      },
+    })
+    await vi.waitFor(() => expect(xterm.instances[0].written).toEqual([FOUND.scrollback]))
+    t.tauri.ptyFind.mockResolvedValueOnce({ ...FOUND, scrollback: 'new session', offset: 11 })
+    await act(async () => {
+      recover(false)
+      await flush()
+    })
+    expect(t.tauri.ptyFind).toHaveBeenLastCalledWith(`${A.issueId}::1`)
+    expect(xterm.instances[0].written.at(-1)).toBe('\x1bcnew session')
+    t.tauri.ptyFind.mockResolvedValueOnce(null)
+    await act(async () => {
+      recover(true)
+      await flush()
+    })
+    expect(screen.getByText('터미널 세션이 종료되었습니다')).toBeInTheDocument()
+    expect(useUiStore.getState().terminalIds[`${A.issueId}::1`]).toBeUndefined()
+    expect(t.tauri.ptySpawn).not.toHaveBeenCalled()
+    t.unmount()
+    expect(t.tauri.ptyKill).not.toHaveBeenCalled()
   })
 
   it('지난 출력을 다시 그릴 때 그 안의 옛 복사(OSC 52)는 클립보드에 쓰지 않는다 · 붙은 뒤의 새 복사는 쓴다(#76)', async () => {

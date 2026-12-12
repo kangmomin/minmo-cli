@@ -10,7 +10,7 @@ import type { Health } from '@minmo/api-client'
 import { handleApiError } from '../lib/apiErrors'
 import { queryKeys } from '../lib/queryKeys'
 import { useSessionStore } from '../store/session'
-import { apiError, createFakeApi } from '../test/fakes'
+import { apiError, createFakeApi, deferred } from '../test/fakes'
 import { makeDeps, renderWithDeps } from '../test/render'
 import { HEALTHZ_POLL_MS, OfflineBanner } from './OfflineBanner'
 
@@ -73,6 +73,23 @@ describe('CT-33 OfflineBanner', () => {
     act(() => handleApiError(apiError(0, 'network_error')))
     expect(await screen.findByTestId('offline-banner')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '다시 연결' })).toBeInTheDocument()
+  })
+
+  it('네트워크와 화면이 돌아오면 대기 없이 한 번만 확인하고, 복구 뒤에는 더 확인하지 않는다', async () => {
+    const result = deferred<Health>()
+    const { api } = setup(() => result.promise)
+    act(() => useSessionStore.setState({ status: 'offline' }))
+    await screen.findByTestId('offline-banner')
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('pageshow'))
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(api.healthz).toHaveBeenCalledOnce()
+    await act(async () => result.resolve({ status: 'ok' }))
+    expect(useSessionStore.getState().status).toBe('online')
+    window.dispatchEvent(new Event('online'))
+    expect(api.healthz).toHaveBeenCalledOnce()
   })
 
   it('offline 중 healthz 를 10초 간격으로 폴링, 200 이면 즉시 해제', async () => {

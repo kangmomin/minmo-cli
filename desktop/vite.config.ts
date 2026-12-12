@@ -14,6 +14,8 @@ export default defineConfig({
   server: {
     port: 1420,
     strictPort: true,
+    // Why: Cargo가 빌드 중 생성·교체하는 파일을 Windows에서 감시하면 EBUSY로 dev 서버가 멈춘다.
+    watch: { ignored: ['**/src-tauri/target/**'] },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_'],
 })

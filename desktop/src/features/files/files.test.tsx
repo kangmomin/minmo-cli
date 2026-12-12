@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DirEntry, TauriApi } from '../../lib/tauri'
-import { createFakeTauri } from '../../test/fakes'
+import { createFakeTauri, deferred } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
 import { eolOf, fileDrafts, fileError, nameProblem, withEol } from './fileDrafts'
 import { FilesTab } from './FilesTab'
@@ -87,6 +87,35 @@ describe('파일 트리', () => {
 })
 
 describe('편집·저장', () => {
+  it('일괄 저장 중 충돌하면 저장 완료된 파일만 정리하고 나머지 변경은 남긴다', async () => {
+    const { tauri } = createFakeTauri()
+    tauri.writeTextFile.mockResolvedValueOnce('v2').mockRejectedValueOnce('file_changed: 외부 변경')
+    for (const path of ['first.ts', 'second.ts', 'third.ts']) {
+      fileDrafts.set(SCOPE, path, { text: 'edit', saved: 'old', version: 'v1' })
+    }
+    await expect(fileDrafts.saveAll(tauri, SCOPE, ROOT, fileDrafts.snapshot(SCOPE))).rejects.toThrow(/second.ts.*외부 변경/)
+    expect(tauri.writeTextFile).toHaveBeenNthCalledWith(1, ROOT, 'first.ts', 'edit', { expected: 'v1' })
+    expect(tauri.writeTextFile).toHaveBeenCalledTimes(2)
+    expect(fileDrafts.get(SCOPE, 'first.ts')).toEqual({ text: 'edit', saved: 'edit', version: 'v2' })
+    expect(fileDrafts.dirty(SCOPE)).toEqual(['second.ts', 'third.ts'])
+  })
+
+  it('저장 중에 더 쓴 내용과 삭제 요청 뒤 추가한 초안은 유지한다', async () => {
+    const first = deferred<string>()
+    const { tauri } = createFakeTauri({ writeTextFile: () => first.promise })
+    const before = { text: 'one', saved: 'old', version: 'v1' }
+    fileDrafts.set(SCOPE, 'a', before)
+    const snapshot = fileDrafts.snapshot(SCOPE)
+    const saving = fileDrafts.saveAll(tauri, SCOPE, ROOT, snapshot)
+    fileDrafts.set(SCOPE, 'a', { ...before, text: 'two' })
+    fileDrafts.set(SCOPE, 'b', before)
+    first.resolve('v2')
+    await expect(saving).rejects.toThrow('추가로 변경된 파일')
+    fileDrafts.clearScope(SCOPE, snapshot)
+    expect(fileDrafts.get(SCOPE, 'a')).toEqual({ text: 'two', saved: 'one', version: 'v2' })
+    expect(fileDrafts.dirty(SCOPE)).toEqual(['a', 'b'])
+  })
+
   it('파일을 열어 고치면 "저장 안 됨" 이 뜨고, 저장하면 읽을 때의 version 과 함께 쓴다', async () => {
     const t = setup()
     await t.user.click(await screen.findByRole('treeitem', { name: 'README.md' }))
@@ -219,6 +248,21 @@ describe('새 파일·이름 바꾸기·삭제', () => {
     expect(fileDrafts.openFile(SCOPE)).toBe('DOCS.md')
   })
 
+  it('폴더 삭제 전에 그 안의 미저장 파일을 알리고 취소하면 초안을 유지한다', async () => {
+    const t = setup()
+    fileDrafts.set(SCOPE, 'src/index.ts', { text: 'edit', saved: 'old', version: 'v1' })
+    fileDrafts.set(SCOPE, 'src-alt/index.ts', { text: 'other', saved: 'old', version: 'v1' })
+    await t.user.click(await screen.findByRole('treeitem', { name: 'src' }))
+    await t.user.click(screen.getByRole('button', { name: '삭제' }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAccessibleDescription(/저장하지 않은 파일 1개.*src\/index.ts/)
+    expect(dialog).not.toHaveTextContent('src-alt')
+    expect(within(dialog).getByRole('button', { name: '변경 버리고 삭제' })).toBeEnabled()
+    await t.user.click(within(dialog).getByRole('button', { name: '취소' }))
+    expect(t.tauri.removePath).not.toHaveBeenCalled()
+    expect(fileDrafts.dirty(SCOPE)).toHaveLength(2)
+  })
+
   it('삭제는 확인을 거치고, 열어 둔 파일이면 편집기를 닫는다', async () => {
     const t = setup()
     await t.user.click(await screen.findByRole('treeitem', { name: 'README.md' }))
@@ -253,6 +297,8 @@ describe('도우미', () => {
     expect(eolOf('a\r\nb\r\nc\n')).toBe('\r\n')
     expect(eolOf('a\nb\n')).toBe('\n')
     expect(eolOf('no newline')).toBe('\n')
+    expect(eolOf('\n\r\n')).toBe('\n')
+    expect(eolOf('\r\n'.repeat(50_000) + '\n')).toBe('\r\n')
     expect(withEol('a\nb\r\nc', '\r\n')).toBe('a\r\nb\r\nc')
     expect(withEol('a\nb', '\n')).toBe('a\nb')
   })

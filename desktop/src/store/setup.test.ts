@@ -33,6 +33,21 @@ describe('appendLog seq', () => {
     expect(useSetupStore.getState().logs.a.at(-1)?.message).toBe('new')
   })
 
+  it('스크립트가 로그 상한을 넘어가도 복사 오류 원인과 최근 출력은 보존한다', () => {
+    const store = useSetupStore.getState()
+    log('a', '준비')
+    store.appendLog({ issueId: 'a', step: 'ignored', status: 'error', message: '권한 없음' })
+    for (let i = 0; i < MAX_LOG_LINES + 3; i++) {
+      store.appendLog({ issueId: 'a', step: 'script', status: 'log', message: String(i) })
+    }
+    const logs = useSetupStore.getState().logs.a
+    expect(logs).toHaveLength(MAX_LOG_LINES)
+    expect(logs[0].message).toBe('권한 없음')
+    expect(logs.at(-1)?.message).toBe(String(MAX_LOG_LINES + 2))
+    store.clearLog('a')
+    expect(useSetupStore.getState().logs.a).toEqual([])
+  })
+
   it('clearLog 뒤 새 항목은 이전에 쓴 seq 를 다시 쓰지 않는다', () => {
     log('a', '1')
     log('a', '2')

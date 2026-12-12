@@ -1,6 +1,11 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/* 창을 줄인 뒤 낭독기용 행이 다시 배치될 때까지 긴 줄이 페이지 전체를 넓히지 않도록 한다. */
+.xterm .xterm-accessibility:not(.debug) {
+  overflow-x: clip;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 /* shadcn/ui 테마 변수 (new-york · neutral) */

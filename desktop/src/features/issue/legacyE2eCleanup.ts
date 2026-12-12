@@ -8,24 +8,12 @@ import type { TauriApi } from '../../lib/tauri'
 import { useHostsStore } from '../../store/hosts'
 import { useSetupStore } from '../../store/setup'
 
-type CleanupOps = Pick<TauriApi, 'listDir' | 'pathExists' | 'removePath'>
-
-/**
- * .minmo/e2e 를 지우고, .minmo 가 정말 비었으면 .minmo 도 지운다.
- * 확인(목록·.git)이 실패하거나 .minmo 가 링크면 지우지 않는 쪽으로 끝낸다 — 사용자 파일을 잃지 않게
- */
-export async function cleanupLegacyE2e(ops: CleanupOps, path: string): Promise<void> {
+/** Why: 종류 확인과 비어 있는 부모 삭제는 같은 호스트에서 처리한다. 구버전 호스트라면 정리하지 않는다. */
+export async function cleanupLegacyE2e(ops: Pick<TauriApi, 'cleanupLegacyE2e'>, path: string): Promise<void> {
   try {
-    // 링크면 로컬은 대상 폴더를 따라가 지울 수 있다 — 폴더일 때만
-    const root = await ops.listDir(path, '')
-    if (!root.some((e) => e.name === '.minmo' && e.kind === 'dir')) return
-    await ops.removePath(path, '.minmo/e2e').catch(() => undefined)
-    if ((await ops.listDir(path, '.minmo')).length > 0) return
-    // listDir 는 .git 을 목록에서 빼므로 따로 확인한다
-    if (await ops.pathExists(`${path}/.minmo/.git`)) return
-    await ops.removePath(path, '.minmo')
+    await ops.cleanupLegacyE2e(path)
   } catch {
-    // 읽는 곳이 없는 폴더다 — 남아도 동작에 영향이 없다
+    // Why: 오래된 결과물은 다음 실행에 다시 정리할 수 있으므로 작업 폴더 열기를 막지 않는다.
   }
 }
 

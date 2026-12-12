@@ -480,6 +480,31 @@ fn kick_skips_the_wait() {
     assert!(kick(&env.hub, "pty-none").is_err());
 }
 
+#[test]
+fn network_recovery_wakes_only_the_current_wait_and_never_retries_auth() {
+    let env = Env::new(
+        timing([LONG; 5], LONG),
+        vec![
+            Step::Run(exit_cmd(255)),
+            Step::Run(auth_fail_cmd()),
+            Step::Run(sleep_cmd()),
+        ],
+    );
+    let waiting = env.open();
+    env.rec.wait_link(&waiting, "waiting", 1, 15);
+    let failed = env.open();
+    env.rec.wait_link(&failed, "failed", 0, 15);
+    assert_eq!(wake_waiting(&env.hub).unwrap(), 1);
+    env.rec.wait_link(&waiting, "connecting", 1, 5);
+    assert_eq!(wake_waiting(&env.hub).unwrap(), 0);
+    let notes = env.notes();
+    assert_eq!(phases(&notes, &failed), vec![("failed", 0)]);
+    assert_eq!(
+        links(&notes, &failed).last().unwrap().1.reason,
+        Some("auth")
+    );
+}
+
 // AC-08 · D-15: 시도 중의 [지금 재접속] 은 무시하고, 동시에 여러 번 눌러도 시도는 하나
 #[test]
 fn concurrent_kicks_start_one_attempt_and_kicks_while_connecting_are_ignored() {

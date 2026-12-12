@@ -17,7 +17,8 @@ import type { DeleteResult, IssueTarget, WorktreeService } from '@minmo/core'
 import { baseDirOf, originFolderOf, useHostsStore } from '../../store/hosts'
 import { isLocalOwner, repoShortNameOf, useReposStore } from '../../store/repos'
 import { useSetupStore } from '../../store/setup'
-import { fileDrafts } from '../files/fileDrafts'
+import type { DraftSnapshot } from '../files/fileDrafts'
+import { fileDrafts, withDraftGuard } from '../files/fileDrafts'
 import { uiWorktreePathStore, useUiStore } from '../../store/ui'
 import { homeOf, openDefault } from './defaultOpen'
 
@@ -26,6 +27,8 @@ function isBaseRepo(hostId: string, main: string, platform: Platform): boolean {
   const want = normalizePath(main, platform)
   return Object.values(useHostsStore.getState().baseRepos[hostId] ?? {}).some((p) => normalizePath(p, platform) === want)
 }
+
+export type DeletePrompt = Extract<DeleteResult, { status: 'needs_confirmation' }> & { drafts: DraftSnapshot; deleteBranch: boolean }
 
 type ServiceFor = (host: Host) => WorktreeService
 type PendingOpens = Map<string, Promise<void>>
@@ -74,11 +77,10 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
           const st = useSetupStore.getState()
           st.appendLog(e)
           if (e.step === 'script' && e.status === 'start') st.setScript(e.issueId, { status: 'running' })
-          // worktree 가 만들어지면 스크립트 완료를 기다리지 않고 이슈를 연다(터미널·메모 사용 가능)
-          if (e.step === 'worktree' && e.status === 'ok') {
-            const entry = useUiStore.getState().worktreePathMap[e.issueId]
-            if (entry) st.setOpen(e.issueId, { phase: 'ready', path: entry.path, branch: entry.branch, pathChanged: false })
-          }
+        },
+        onReady: (issueId, entry) => {
+          const id = host.scope(issueId)
+          useSetupStore.getState().setOpen(id, { phase: 'ready', path: entry.path, branch: entry.branch, pathChanged: false })
         },
       })
       services.current.set(host.id, { deps, service })
@@ -148,9 +150,11 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
         if (st.script[id]?.status === 'running') return
         service
           .openIssue(t)
-          .then((res) =>
-            useSetupStore.getState().setOpen(id, { phase: 'ready', path: res.path, branch: res.branch, pathChanged: res.pathChanged }),
-          )
+          .then((res) => {
+            if (useUiStore.getState().worktreePathMap[id]?.path === res.path) {
+              useSetupStore.getState().setOpen(id, { phase: 'ready', path: res.path, branch: res.branch, pathChanged: res.pathChanged })
+            }
+          })
           .catch(() => undefined)
         return
       }
@@ -159,6 +163,7 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
       const run = (async () => {
         try {
           const res = await service.openIssue(t)
+          if (useUiStore.getState().worktreePathMap[id]?.path !== res.path) return
           useSetupStore.getState().setOpen(id, { phase: 'ready', path: res.path, branch: res.branch, pathChanged: res.pathChanged })
           if (res.script.status !== 'skipped') useSetupStore.getState().setScript(id, res.script)
         } catch (e) {
@@ -196,11 +201,21 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
     },
     inspect: (t: IssueTarget) => (isDefaultTarget(t) ? Promise.reject(new Error(NO_WORKTREE)) : service.inspect(t)),
     localFilesDir: (t: IssueTarget) => (isDefaultTarget(t) ? Promise.reject(new Error(NO_WORKTREE)) : service.localFilesDirFor(t)),
-    async remove(t: IssueTarget, confirmed = false): Promise<DeleteResult> {
+    async remove(t: IssueTarget, prompt?: DeletePrompt) {
       if (isDefaultTarget(t)) throw new Error(NO_WORKTREE)
-      const res = await service.deleteWorktree(t, { confirmed })
-      if (res.status === 'deleted') {
-        const id = worktreeId(t.owner, t.repo, t.key)
+      const id = worktreeId(t.owner, t.repo, t.key)
+      const drafts = prompt?.drafts ?? fileDrafts.snapshot(id)
+      const beforeDelete = () => fileDrafts.assertCurrent(id, drafts)
+      beforeDelete()
+      return withDraftGuard(id, async () => {
+        const res = await service.deleteWorktree(t, {
+          confirmed: !!prompt,
+          review: prompt?.review,
+          requireConfirmation: true,
+          deleteBranch: prompt?.deleteBranch ?? false,
+          beforeDelete,
+        })
+        if (res.status === 'needs_confirmation') return { ...res, drafts, deleteBranch: false }
         useSetupStore.setState((s) => {
           const open = { ...s.open }
           delete open[id]
@@ -208,10 +223,10 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
           delete script[id]
           return { open, script }
         })
-        // 지운 worktree 의 편집 내용이 다시 만든 worktree 에 나타나지 않게
-        fileDrafts.clearScope(id)
-      }
-      return res
+        // Why: 삭제 명령을 보낸 뒤 새로 입력한 초안까지 지우지 않는다.
+        fileDrafts.clearScope(id, drafts)
+        return res
+      })
     },
   }
 }

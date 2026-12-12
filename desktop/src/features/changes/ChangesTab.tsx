@@ -53,6 +53,7 @@ export function ChangesTab({ target }: ChangesTabProps) {
   const [message, setMessage] = useState('')
   const [diffPath, setDiffPath] = useState<string | null>(null)
   const [diff, setDiff] = useState('')
+  const [refreshId, setRefreshId] = useState(0)
   const [busy, setBusy] = useState<null | 'commit' | 'push' | 'pr'>(null)
   const [feedback, setFeedback] = useState<Feedback>(null)
   const [prOpen, setPrOpen] = useState(false)
@@ -65,21 +66,25 @@ export function ChangesTab({ target }: ChangesTabProps) {
     useQuery({ queryKey: queryKeys.gitOrigin(host.id, target.cwd), queryFn: () => lacksOrigin(tauri.gitRun, target.cwd), enabled: local }).data === true
 
   // 사라진 파일은 선택에서 뺀다
-  const paths = git.changes.map((c) => c.path).join('\n')
   useEffect(() => {
-    const present = new Set(paths.split('\n'))
+    const present = new Set(git.changes.map((c) => c.path))
     setSelected((s) => {
       const next = new Set([...s].filter((p) => present.has(p)))
       return next.size === s.size ? s : next
     })
-  }, [paths])
+  }, [git.changes])
 
   // 선택 파일의 상태값만 의존한다 — 5초 폴링·다른 파일 변화로 목록 배열이 바뀌어도 diff 를 다시 부르지 않는다(CR-04)
   const selectedChange = diffPath ? git.changes.find((c) => c.path === diffPath) : undefined
   const selPresent = selectedChange !== undefined
-  const selUntracked = selectedChange?.untracked ?? false
-  const selStaged = selectedChange?.staged ?? false
-  const selUnstaged = selectedChange?.unstaged ?? false
+  const xy = selectedChange?.xy
+  const renamedFrom = xy?.includes('R') ? selectedChange?.origPath : undefined
+  async function refreshChanges() {
+    const changes = await git.refresh()
+    const next = changes?.find((c) => c.path === diffPath)
+    // Why: 폴링과 달리 수동 갱신은 같은 상태의 파일 내용이 바뀐 경우에도 다시 읽는다.
+    if (next && next.xy === xy && next.origPath === selectedChange?.origPath) setRefreshId((id) => id + 1)
+  }
   // 커밋 등으로 선택 파일이 목록에서 사라지면 선택·diff 를 해제한다 — 옛 diff 가 남지 않도록(CR-09)
   useEffect(() => {
     if (diffPath !== null && !selPresent) {
@@ -88,20 +93,24 @@ export function ChangesTab({ target }: ChangesTabProps) {
     }
   }, [diffPath, selPresent])
   useEffect(() => {
-    if (!diffPath || !selPresent) return
+    if (!diffPath || !xy) return
     let cancelled = false
     // 이전 파일의 diff 가 새 경로 아래 남아 보이지 않도록 로딩 표시부터
     setDiff('불러오는 중…')
-    const load = selUntracked
-      ? Promise.resolve('(새 파일 — 커밋하면 추가됩니다)')
-      : git.ops.diff(target.cwd, diffPath, { staged: selStaged && !selUnstaged })
+    const load = git.ops.diff(target.cwd, diffPath, {
+      staged: xy[0] !== '.',
+      unstaged: xy[1] !== '.',
+      added: xy[0] === 'A',
+      untracked: xy === '??',
+      renamedFrom,
+    })
     void load
       .then((d) => !cancelled && setDiff(d || '(차이 없음)'))
       .catch((e: unknown) => !cancelled && setDiff(e instanceof Error ? e.message : String(e)))
     return () => {
       cancelled = true
     }
-  }, [diffPath, selPresent, selUntracked, selStaged, selUnstaged, git.ops, target.cwd])
+  }, [diffPath, xy, renamedFrom, git.ops, target.cwd, refreshId])
 
   const refreshGit = () => queryClient.invalidateQueries({ queryKey: queryKeys.gitAll })
 
@@ -120,7 +129,7 @@ export function ChangesTab({ target }: ChangesTabProps) {
 
   const commit = () =>
     run('commit', async () => {
-      const { hash } = await git.ops.commit(target.cwd, [...selected], message.trim())
+      const { hash } = await git.ops.commit(target.cwd, [...selected], message.trim(), target.branch)
       setFeedback({ kind: 'ok', text: `커밋 ${hash.slice(0, 7)}` })
       setMessage('')
       setSelected(new Set())
@@ -137,24 +146,24 @@ export function ChangesTab({ target }: ChangesTabProps) {
   const allSelected = git.changes.length > 0 && selected.size === git.changes.length
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-2 p-3" data-testid="changes-tab">
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-medium">변경 {git.changes.length}개</span>
+    <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto p-3 max-sm:gap-1 max-sm:px-2 max-sm:py-1" data-testid="changes-tab">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 max-sm:gap-1">
+        <span className="shrink-0 text-sm font-medium">변경 {git.changes.length}개</span>
         <Badge variant={git.unpushed > 0 ? 'default' : 'secondary'} title={noOrigin ? '다른 브랜치에 없는 커밋 수(origin 원격 없음)' : 'origin 에 없는 커밋 수'}>
           미push {git.unpushed}
         </Badge>
         <span className="flex-1" />
-        <Button size="sm" variant="ghost" aria-label="변경 새로고침" onClick={() => void git.refresh()}>
+        <Button size="icon-sm" variant="ghost" aria-label="변경 새로고침" onClick={() => void refreshChanges()}>
           <RefreshCwIcon />
         </Button>
         {!noOrigin && (
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void push()}>
-            <UploadIcon /> push
+            <UploadIcon className="max-sm:hidden" /> push
           </Button>
         )}
         {!local && (
           <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => setPrOpen(true)}>
-            <GitPullRequestIcon /> PR
+            <GitPullRequestIcon className="max-sm:hidden" /> PR
           </Button>
         )}
       </div>
@@ -183,7 +192,7 @@ export function ChangesTab({ target }: ChangesTabProps) {
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(14rem,1fr)_2fr] gap-2 max-md:grid-cols-1 max-md:grid-rows-[minmax(6rem,2fr)_3fr]">
+      <div className="grid min-h-24 flex-1 grid-cols-[minmax(14rem,1fr)_minmax(0,2fr)] gap-2 @max-[36rem]:min-h-32 @max-[36rem]:grid-cols-1 @max-[36rem]:grid-rows-[minmax(3.5rem,2fr)_minmax(3.5rem,3fr)]">
         <div className="flex min-h-0 flex-col rounded border">
           <label className="flex items-center gap-2 border-b px-2 py-1 text-xs">
             <input
@@ -216,23 +225,38 @@ export function ChangesTab({ target }: ChangesTabProps) {
                     })
                   }
                 />
-                <button type="button" className="min-w-0 flex-1 truncate text-left font-mono text-xs" onClick={() => setDiffPath(c.path)} title={c.origPath ? `${c.origPath} → ${c.path}` : c.path}>
-                  {c.path}
+                <button
+                  type="button"
+                  className="min-w-0 flex-1 truncate text-left font-mono text-xs"
+                  onClick={() => {
+                    if (c.path === diffPath) setRefreshId((id) => id + 1)
+                    else setDiffPath(c.path)
+                  }}
+                  title={c.origPath ? `${c.origPath} → ${c.path}` : c.path}
+                >
+                  {c.origPath ? `${c.origPath} → ${c.path}` : c.path}
                 </button>
                 <span className="text-[10px] text-muted-foreground">{statusLabel(c)}</span>
               </li>
             ))}
           </ul>
         </div>
-        <pre className="min-h-0 overflow-auto rounded border bg-muted/40 p-2 font-mono text-xs" aria-label="diff">
+        <pre
+          className={cn(
+            'min-h-0 overflow-auto rounded border bg-muted/40 p-2 font-mono text-xs focus-visible:outline-2 focus-visible:outline-ring',
+            !diffPath && 'whitespace-pre-wrap',
+          )}
+          tabIndex={diffPath ? 0 : undefined}
+          aria-label="diff"
+        >
           {diffPath ? diff : '파일을 선택하면 diff 를 표시합니다'}
         </pre>
       </div>
 
-      <div className="grid gap-1.5">
+      <div className="grid shrink-0 gap-1.5">
         <Label htmlFor={msgId}>커밋 메시지</Label>
         <div className="flex gap-2">
-          <Textarea id={msgId} rows={2} value={message} onChange={(e) => setMessage(e.target.value)} className="flex-1" />
+          <Textarea id={msgId} rows={2} value={message} onChange={(e) => setMessage(e.target.value)} className="flex-1 max-sm:h-11 max-sm:min-h-11" />
           <Button disabled={busy !== null || selected.size === 0 || message.trim() === ''} onClick={() => void commit()}>
             <GitCommitIcon /> 커밋
           </Button>

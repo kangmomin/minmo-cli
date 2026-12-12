@@ -12,7 +12,7 @@ import { usePeersStore } from '../../store/peers'
 import { useSetupStore } from '../../store/setup'
 import { applySharedTargets } from '../../store/shared'
 import { useUiStore } from '../../store/ui'
-import { createFakeTauri } from '../../test/fakes'
+import { createFakeTauri, deferred } from '../../test/fakes'
 import { makeDeps, renderHookWithDeps, renderWithDeps } from '../../test/render'
 import { groupRows, rowKey } from '../agents/overview'
 import type { AgentRow } from '../agents/overview'
@@ -81,7 +81,9 @@ describe('usePeerAgents: 등록한 PC 에 붙어 현황을 받는다', () => {
     const conn = {
       on: (event: string, cb: (p: unknown) => void): Unlisten => (handlers.set(event, cb), () => handlers.delete(event)),
       onLink: (cb: (l: RemoteLink) => void): Unlisten => ((link = cb), () => {}),
-      connect: async () => {},
+      connect: async () => link('open'),
+      probe: vi.fn(),
+      onResync: (cb: () => void) => (handlers.set('lagged', cb), () => handlers.delete('lagged')),
       call: vi.fn(async () => snapshot),
       close: vi.fn(),
     }
@@ -106,6 +108,43 @@ describe('usePeerAgents: 등록한 PC 에 붙어 현황을 받는다', () => {
     act(() => c.emit('agents-changed', [raw({ status: 'working' })]))
     act(() => c.emit('agents-changed', [raw({ status: 'attention' })]))
     expect(fake.tauri.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('실시간 변경 뒤에 도착한 이전 목록은 무시하고 누락 알림이 오면 최신 현황을 읽는다', async () => {
+    const fake = createFakeTauri({ runtime: 'native', peersList: async () => [PEER] })
+    const c = fakeConn([])
+    const first = deferred<unknown>()
+    c.raw.call.mockReturnValueOnce(first.promise).mockResolvedValueOnce([raw({ status: 'idle' })])
+    renderHookWithDeps(() => usePeerAgents(fake.tauri, () => c.conn), makeDeps({ tauri: fake.tauri }))
+    await waitFor(() => expect(c.raw.call).toHaveBeenCalledTimes(1))
+    act(() => c.emit('agents-changed', [raw({ status: 'working' })]))
+    await act(async () => first.resolve([raw({ status: 'done' })]))
+    expect(usePeerAgentsStore.getState().rows.p1[0].status).toBe('working')
+    act(() => c.emit('lagged', null))
+    await waitFor(() => expect(usePeerAgentsStore.getState().rows.p1[0].status).toBe('idle'))
+    expect(fake.tauri.notify).not.toHaveBeenCalled()
+  })
+
+  it('다른 PC를 추가하거나 해제해도 기존 연결은 유지하고, 해제된 곳의 늦은 응답은 반영하지 않는다', async () => {
+    const fake = createFakeTauri({ runtime: 'native', peersList: async () => [PEER] })
+    const one = fakeConn([raw()])
+    const two = fakeConn([])
+    const pending = deferred<unknown>()
+    two.raw.call.mockReturnValueOnce(pending.promise)
+    const connect = vi.fn().mockReturnValueOnce(one.conn).mockReturnValueOnce(two.conn)
+    const view = renderHookWithDeps(() => usePeerAgents(fake.tauri, connect), makeDeps({ tauri: fake.tauri }))
+    await waitFor(() => expect(usePeerAgentsStore.getState().rows.p1).toHaveLength(1))
+    act(() => usePeersStore.getState().setPeers([PEER, { ...PEER, id: 'p2', url: 'http://office:8790' }]))
+    expect(two.raw.call).toHaveBeenCalledOnce()
+    act(() => usePeersStore.getState().setPeers([{ ...PEER }]))
+    await act(async () => pending.resolve([raw()]))
+    expect(one.raw.close).not.toHaveBeenCalled()
+    expect(connect).toHaveBeenCalledTimes(2)
+    expect(two.raw.close).toHaveBeenCalledOnce()
+    expect(usePeerAgentsStore.getState().rows.p2).toBeUndefined()
+    expect(usePeerAgentsStore.getState().online.p1).toBe(true)
+    view.unmount()
+    expect(one.raw.close).toHaveBeenCalledOnce()
   })
 
   it('끊기면 그 PC 의 줄을 비우고 연결 안 됨으로 표시한다 · 토큰이 없는 PC 는 붙지 않는다', async () => {

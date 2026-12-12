@@ -31,6 +31,7 @@ export function createPairSyncClient(baseUrl: string, fetchImpl: typeof fetch = 
   async function call<T>(method: string, path: string, token?: string, body?: unknown): Promise<T> {
     const res = await fetchImpl(base + path, {
       method,
+      signal: AbortSignal.timeout(30_000),
       headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
     })

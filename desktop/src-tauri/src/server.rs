@@ -229,12 +229,7 @@ impl Status {
         Self::with_hosted(state, port, message, hosted_url())
     }
 
-    fn with_hosted(
-        state: State,
-        port: u16,
-        message: Option<String>,
-        hosted: Option<&str>,
-    ) -> Self {
+    fn with_hosted(state: State, port: u16, message: Option<String>, hosted: Option<&str>) -> Self {
         // 주소는 상태와 관계없이 알린다 — 다시 시작·종료 중(Starting·Stopped)에도 이 주소 말고
         // 로컬 포트(127.0.0.1)로 요청이 가면, 그 포트를 듣는 프로세스가 세션 토큰을 받는다
         let url = hosted.map(str::to_string);
@@ -914,7 +909,9 @@ mod tests {
         // 다시 시작·종료 중에도 로컬 포트로 넘어가지 않는다
         for state in [State::Starting, State::Stopped, State::Failed] {
             assert_eq!(
-                Status::with_hosted(state, 8787, None, hosted).url.as_deref(),
+                Status::with_hosted(state, 8787, None, hosted)
+                    .url
+                    .as_deref(),
                 Some(HOSTED_SERVER_URL),
                 "{state:?}"
             );

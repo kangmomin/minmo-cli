@@ -86,7 +86,12 @@ fn on_exit_255_before_connecting_with_network_error_retries() {
 fn on_exit_first_generation_auth_failure_fails_without_retrying() {
     let mut l = Link::default();
     assert_eq!(
-        on_exit(&mut l, 0, Some(255), "Permission denied (publickey,password).\r\n"),
+        on_exit(
+            &mut l,
+            0,
+            Some(255),
+            "Permission denied (publickey,password).\r\n"
+        ),
         Exit::Fail
     );
     assert_eq!((l.phase, l.reason), (Phase::Failed, Some("auth")));
@@ -97,7 +102,12 @@ fn on_exit_first_generation_auth_failure_fails_without_retrying() {
 fn on_exit_first_generation_network_error_starts_reconnecting() {
     let mut l = Link::default();
     assert_eq!(
-        on_exit(&mut l, 0, Some(255), "ssh: connect to host h port 22: Connection refused\r\n"),
+        on_exit(
+            &mut l,
+            0,
+            Some(255),
+            "ssh: connect to host h port 22: Connection refused\r\n"
+        ),
         Exit::Retry
     );
     assert_eq!((l.phase, l.attempt), (Phase::Waiting, 1));
@@ -236,7 +246,9 @@ fn on_deadline_without_visible_output_times_the_attempt_out() {
 fn visible_ignores_the_conpty_startup_sequences_and_title() {
     let start = "\x1b[?9001h\x1b[?1004h\x1b[?25l\x1b[2J\x1b[m\x1b[H\x1b]0;C:\\WINDOWS\\System32\\OpenSSH\\ssh.exe\x07\x1b[?25h";
     assert!(!visible(start));
-    assert!(visible(&format!("{start}Permission denied (publickey).\r\n")));
+    assert!(visible(&format!(
+        "{start}Permission denied (publickey).\r\n"
+    )));
 }
 
 // AC-03: 크기를 바꿔 다시 그린 CR·LF·EL(과 ESC 2바이트 시퀀스)은 보이는 출력이 아니다
@@ -322,7 +334,11 @@ fn generation_events_are_ignored_for_an_old_generation_or_while_waiting_or_faile
     for phase in [Phase::Waiting, Phase::Failed] {
         let mut l = link(phase, 3, 2);
         let before = l.clone();
-        assert_eq!(on_exit(&mut l, 3, Some(255), TIMEOUT_TAIL), Exit::Ignored, "{phase:?}");
+        assert_eq!(
+            on_exit(&mut l, 3, Some(255), TIMEOUT_TAIL),
+            Exit::Ignored,
+            "{phase:?}"
+        );
         assert!(!on_marker(&mut l, 3, NOW), "{phase:?}");
         assert!(!on_deadline(&mut l, 3, true, false, NOW), "{phase:?}");
         assert_eq!(l, before, "{phase:?}");
@@ -373,7 +389,8 @@ fn marker_filter_finds_a_marker_split_across_chunks() {
 #[test]
 fn marker_filter_passes_other_output_through() {
     let mut f = MarkerFilter::new(false);
-    let text = "hello \x1b]0;my title\x07\x1b[31mred\x1b[m \x1b]8;;https://x.y\x07link\x1b]8;;\x07\r\n";
+    let text =
+        "hello \x1b]0;my title\x07\x1b[31mred\x1b[m \x1b]8;;https://x.y\x07link\x1b]8;;\x07\r\n";
     assert_eq!(f.filter(text, false), (text.to_string(), None));
 }
 
@@ -435,7 +452,9 @@ fn reattach_prelude_leaves_the_alt_screen_resets_and_moves_to_a_new_bottom_line(
     // 꺼져 있던 모드는 건드리지 않는다
     assert!(!p.contains("\x1b[?1004l"), "{p:?}");
     // DECSTR 뒤에 커서 보임·커서 키·자동 줄바꿈을 명시한다(Scrollback 의 모드 기록도 맞게)
-    let decstr = p.find("\x1b[!p").unwrap_or_else(|| panic!("DECSTR in {p:?}"));
+    let decstr = p
+        .find("\x1b[!p")
+        .unwrap_or_else(|| panic!("DECSTR in {p:?}"));
     for explicit in ["\x1b[?25h", "\x1b[?1l", "\x1b[?7h"] {
         let at = p
             .find(explicit)

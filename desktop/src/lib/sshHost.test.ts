@@ -58,6 +58,19 @@ describe('안전 조건', () => {
 })
 
 describe('createSshOps', () => {
+  it('이전 결과 정리는 원격 폴더 안에서만 실행하고 부모에는 rmdir만 사용한다', async () => {
+    const { tauri, ops } = setup()
+    await expect(ops.cleanupLegacyE2e('/')).rejects.toThrow()
+    expect(tauri.sshExec).not.toHaveBeenCalled()
+    await ops.cleanupLegacyE2e('/home/dev/my project')
+    const [, argv, opts] = vi.mocked(tauri.sshExec).mock.calls[0]
+    expect(argv).toEqual(['sh', '-s', '--', '/home/dev/my project'])
+    expect(opts?.stdin).toContain('[ ! -L "$1/.minmo" ]')
+    expect(opts?.stdin).toContain('[ -d e2e ] && [ ! -L e2e ]')
+    expect(opts?.stdin).toContain('rmdir "$1/.minmo"')
+    expect(opts?.stdin).not.toContain('rm -rf')
+  })
+
   it('git 은 원격에서 프롬프트 없이 실행한다', async () => {
     const { tauri, ops } = setup()
     await ops.gitRun(['-C', '/w/t', 'status'], { env: { A: '1' } })

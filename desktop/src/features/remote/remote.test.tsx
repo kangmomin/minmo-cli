@@ -1,11 +1,12 @@
 // 원격 접속 — 원격 화면의 연결 계층(호출·이벤트·끊김), 호스트로 돌리는 요청, 기기 등록, 함께 쓰는 상태, 호스트 쪽 실행 다리
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { maintainConnection } from '../../lib/remoteConnection'
 import { SHARED_CONFLICT, SHARED_PUSH_DELAY_MS, bindShared, merge3 } from '../../lib/sharedState'
 import type { SharedChangedEvent } from '../../lib/tauri'
-import { DEVICE_HEADER, PairError, RemoteConnection, SESSION_PLACEHOLDER, TOKEN_SENTINEL, createRemoteTauri, pairDevice, remoteFetch } from '../../lib/tauri.remote'
+import { DEVICE_HEADER, storeDeviceToken, PairError, RemoteConnection, SESSION_PLACEHOLDER, TOKEN_SENTINEL, createRemoteTauri, pairDevice, remoteFetch } from '../../lib/tauri.remote'
 import { useHostsStore } from '../../store/hosts'
 import { useReposStore } from '../../store/repos'
 import { applySharedHosts, applySharedRepos, applySharedUi, bindSharedStores, pickSharedUi } from '../../store/shared'
@@ -15,8 +16,8 @@ import { makeDeps, renderWithDeps } from '../../test/render'
 import { leaf, leafIds, selectedTabId, splitPane, tabList } from '../terminal/panes'
 import type { TabsNode, TermTab } from '../terminal/panes'
 import { RemoteAccessSettings, shareableAddress } from './RemoteAccessSettings'
-import { defaultDeviceName, pairErrorMessage, reloadAllowed } from './RemoteGate'
-import { runRemoteCall } from './useRemoteHost'
+import { RemoteGate, defaultDeviceName, pairErrorMessage } from './RemoteGate'
+import { runRemoteCall, useSharedTerminals } from './useRemoteHost'
 
 /** 브라우저 WebSocket 대신 쓰는 가짜 — 보낸 것을 기록하고, 서버가 보낸 것처럼 넣을 수 있다 */
 class FakeSocket {
@@ -104,6 +105,198 @@ describe('RemoteConnection: 호스트와의 연결', () => {
     await expect(pending).rejects.toThrow('끊겼습니다')
     expect(conn.link).toBe('closed')
     await expect(conn.call('homeDir', [])).rejects.toThrow('연결되어 있지 않습니다')
+  })
+})
+
+describe('원격 연결 복구', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    localStorage.clear()
+  })
+
+  function setup() {
+    const sockets: FakeSocket[] = []
+    const conn = new RemoteConnection('ws://host/ws', 'tok', () => {
+      const s = new FakeSocket()
+      sockets.push(s)
+      return s
+    })
+    const watch = { opened: vi.fn(), lost: vi.fn(), rejected: vi.fn() }
+    return { conn, sockets, watch, control: maintainConnection(conn, watch) }
+  }
+
+  it('소켓 열기와 기기 확인 모두 시간 제한이 있고, 실패 후 온라인 이벤트 한 번이면 바로 재시도한다', async () => {
+    const { conn, sockets, watch, control } = setup()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets[0].closed).toBe(true)
+    expect(watch.lost).toHaveBeenCalledTimes(1)
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('focus'))
+    expect(sockets).toHaveLength(2)
+    sockets[1].open()
+    expect(sockets[1].sent).toEqual([{ auth: 'tok' }])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sockets[1].closed).toBe(true)
+    expect(conn.link).toBe('closed')
+    control.retryNow()
+    control.retryNow()
+    expect(sockets).toHaveLength(3)
+    sockets[2].receive({ auth: false })
+    expect(watch.rejected).toHaveBeenCalledOnce()
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sockets).toHaveLength(3)
+    control.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('데이터가 와도 왕복 확인이 없으면 끊고 대기 호출을 한 번만 실패시킨다. 이전 소켓의 이벤트와 늦은 응답은 버린다', async () => {
+    const { conn, sockets, watch, control } = setup()
+    const listen = vi.fn()
+    conn.on('pty-data', listen)
+    const ws = sockets[0]
+    ws.open()
+    ws.receive({ event: 'pty-data', payload: 'before auth' })
+    expect(listen).not.toHaveBeenCalled()
+    ws.receive({ auth: true, instance: 'a' })
+    const late = ws.onmessage!
+    const waiting = expect(conn.call('ptyWrite', ['p', 'one'])).rejects.toThrow('끊겼습니다')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(ws.sent.at(-1)).toMatchObject({ method: 'ping' })
+    ws.receive({ event: 'pty-data', payload: 'inbound only' })
+    await vi.advanceTimersByTimeAsync(5000)
+    await waiting
+    expect(watch.lost).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(750)
+    expect(sockets).toHaveLength(2)
+    const same = vi.fn()
+    conn.onResync(same)
+    const next = sockets[1]
+    next.open()
+    next.receive({ auth: true, instance: 'a' })
+    expect(same).toHaveBeenCalledWith(true)
+    expect(next.sent).toEqual([{ auth: 'tok' }])
+    late({ data: JSON.stringify({ auth: false }) })
+    late({ data: JSON.stringify({ event: 'pty-data', payload: 'late' }) })
+    expect(listen).toHaveBeenCalledTimes(1)
+    expect(conn.link).toBe('open')
+    const rpc = conn.call('sharedGet', ['ui'])
+    const answer = JSON.stringify({ id: next.sent.at(-1)!.id, ok: true, value: 'stale' })
+    late({ data: answer })
+    next.receive({ ...JSON.parse(answer), value: 'current' })
+    await expect(rpc).resolves.toBe('current')
+    control.stop()
+  })
+
+  it('정상 응답 중에는 확인 메시지를 생략하고 복귀 시 확인한다. 예전 호스트의 미지원 응답도 유효하다', async () => {
+    const { conn, sockets, control } = setup()
+    const ws = sockets[0]
+    ws.open()
+    ws.receive({ auth: true })
+    await vi.advanceTimersByTimeAsync(8500)
+    const call = conn.call('ptyList', [])
+    ws.receive({ id: 1, ok: true, value: [] })
+    await call
+    await vi.advanceTimersByTimeAsync(5500)
+    expect(ws.sent.filter((m) => m.method === 'ping')).toHaveLength(0)
+    window.dispatchEvent(new Event('pageshow'))
+    window.dispatchEvent(new Event('focus'))
+    expect(ws.sent.filter((m) => m.method === 'ping')).toHaveLength(1)
+    ws.receive({ id: 2, ok: false, error: 'unknown method' })
+    await vi.advanceTimersByTimeAsync(5500)
+    expect(conn.link).toBe('open')
+    const call2 = conn.call('scriptRun', [])
+    const result = expect(call2).rejects.toThrow('끊겼습니다')
+    control.stop()
+    await result
+    window.dispatchEvent(new Event('online'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(sockets).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('전송 오류와 생성 오류로도 대기하는 호출이 남지 않는다', async () => {
+    const { conn, ws } = await connected()
+    const first = expect(conn.call('ptyList', [])).rejects.toThrow('끊겼습니다')
+    ws.send = () => { throw new Error('failed') }
+    await expect(conn.call('ptyWrite', ['id', 'x'])).rejects.toThrow('끊겼습니다')
+    await first
+    expect(conn.link).toBe('closed')
+    const invalid = new RemoteConnection('bad', 'tok', () => { throw new Error('bad URL') })
+    await expect(invalid.connect()).rejects.toThrow('closed')
+    expect(invalid.link).toBe('closed')
+    const socket = new FakeSocket()
+    const pending = new RemoteConnection('ws://host', 'tok', () => socket)
+    const opening = pending.connect()
+    pending.close()
+    await expect(opening).rejects.toThrow('closed')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('누락 알림은 첫 번과 마지막 한 번으로 모으고, 호스트가 재시작되면 전체 복구한다', async () => {
+    const { conn, sockets, control } = setup()
+    const refresh = vi.fn()
+    conn.onResync(refresh)
+    sockets[0].receive({ auth: true, instance: 'a' })
+    for (let n = 0; n < 500; n++) sockets[0].receive({ event: 'lagged' })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(refresh).toHaveBeenCalledTimes(2)
+    sockets[0].close()
+    control.retryNow()
+    sockets[1].receive({ auth: true, instance: 'b' })
+    expect(refresh).toHaveBeenLastCalledWith(false)
+    sockets[1].receive({ event: 'lagged' })
+    control.stop()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('연결이 끊겨도 입력 중인 초안과 화면을 유지하고, 명시적으로 거절된 토큰만 지운다', async () => {
+    const sockets: FakeSocket[] = []
+    vi.stubGlobal('WebSocket', class extends FakeSocket {
+      constructor() {
+        super()
+        sockets.push(this)
+      }
+    })
+    const originalFetch = globalThis.fetch
+    storeDeviceToken('saved')
+    const view = render(<RemoteGate origin="http://host"><textarea aria-label="초안" /></RemoteGate>)
+    const first = sockets.at(-1)!
+    act(() => {
+      first.open()
+      first.receive({ auth: true, instance: '1' })
+    })
+    const input = screen.getByLabelText('초안')
+    fireEvent.change(input, { target: { value: '복원할 원문' } })
+    const proxy = globalThis.fetch
+    expect(proxy).not.toBe(originalFetch)
+    act(() => first.close())
+    expect(localStorage.getItem('minmo-device-token')).toBe('saved')
+    fireEvent.click(screen.getByRole('button', { name: '지금 다시 연결' }))
+    const next = sockets.at(-1)!
+    expect(next).not.toBe(first)
+    act(() => {
+      next.open()
+      next.receive({ auth: true, instance: '1' })
+      next.receive({ event: 'lagged' })
+    })
+    expect(screen.getByLabelText('초안')).toBe(input)
+    expect(input).toHaveValue('복원할 원문')
+    expect(globalThis.fetch).toBe(proxy)
+    act(() => next.close())
+    fireEvent.click(screen.getByRole('button', { name: '지금 다시 연결' }))
+    act(() => sockets.at(-1)!.receive({ auth: false }))
+    expect(screen.getByLabelText('등록 코드')).toBeInTheDocument()
+    expect(localStorage.getItem('minmo-device-token')).toBeNull()
+    expect(globalThis.fetch).toBe(originalFetch)
+    view.unmount()
   })
 })
 
@@ -201,16 +394,23 @@ describe('remoteFetch · pairDevice', () => {
     expect(defaultDeviceName('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36 Edg/130.0')).toBe('Windows PC · Edge')
     expect(defaultDeviceName('curl/8')).toBe('기기')
   })
-
-  it('놓친 출력 때문에 새로 고치는 것은 한동안 한 번만 한다(느린 연결에서 되풀이되지 않게)', () => {
-    sessionStorage.clear()
-    expect(reloadAllowed(100_000)).toBe(true)
-    expect(reloadAllowed(110_000)).toBe(false)
-    expect(reloadAllowed(140_000)).toBe(true)
-  })
 })
 
 describe('runRemoteCall: 붙은 기기의 호출을 이 PC 의 화면이 대신 실행', () => {
+  it('네트워크가 돌아오면 주 창만 대기 중인 SSH 연결을 깨운다', () => {
+    const native = createFakeTauri({ runtime: 'native' })
+    const remote = createFakeTauri({ runtime: 'remote' })
+    const a = renderHook(() => useSharedTerminals(native.tauri))
+    const b = renderHook(() => useSharedTerminals(remote.tauri))
+    window.dispatchEvent(new Event('online'))
+    expect(native.tauri.ptyNetworkRestored).toHaveBeenCalledOnce()
+    expect(remote.tauri.ptyNetworkRestored).not.toHaveBeenCalled()
+    a.unmount()
+    b.unmount()
+    window.dispatchEvent(new Event('online'))
+    expect(native.tauri.ptyNetworkRestored).toHaveBeenCalledOnce()
+  })
+
   it('허용한 호출은 그대로 실행하고, 생략한 인자(null)는 undefined 로 되돌린다', async () => {
     const fake = createFakeTauri({ sshProbe: async () => ({ platform: 'linux', home: '/h', git: 'git', tmux: true }) })
     await expect(runRemoteCall(fake.tauri, 'homeDir', [])).resolves.toBe('/home/u')
@@ -220,7 +420,7 @@ describe('runRemoteCall: 붙은 기기의 호출을 이 PC 의 화면이 대신 
 
   it('이 PC 전용 호출과 없는 이름은 실행하지 않는다', async () => {
     const fake = createFakeTauri()
-    for (const m of ['keychainGet', 'serverSettingsSave', 'appClose', 'appUpdateInstall', 'remoteConfigure', 'remoteRpcReply', 'openUrl', 'openDir', 'pickFolder', 'notify', 'onNotifyClick', 'appShow', 'sshHostSave', 'onPtyData', 'runtime', 'nope', 'constructor']) {
+    for (const m of ['keychainGet', 'serverSettingsSave', 'appClose', 'appUpdateInstall', 'remoteConfigure', 'remoteRpcReply', 'openUrl', 'openDir', 'pickFolder', 'notify', 'onNotifyClick', 'appShow', 'sshHostSave', 'ptyNetworkRestored', 'onPtyData', 'runtime', 'nope', 'constructor']) {
       await expect(runRemoteCall(fake.tauri, m, ['minmo.session'])).rejects.toThrow('원격에서 쓸 수 없는')
     }
     expect(fake.tauri.keychainGet).not.toHaveBeenCalled()
@@ -310,6 +510,36 @@ describe('함께 쓰는 상태(bindShared)', () => {
     }
   }
   const settle = () => vi.advanceTimersByTimeAsync(SHARED_PUSH_DELAY_MS + 10)
+
+  it('재연결 때 보내지 못한 로컬 편집과 다른 기기의 변경을 마지막으로 맞춘 값 기준으로 합친다', async () => {
+    const h = host({ k: '{"a":1,"b":1}' })
+    const s = store({ a: 0, b: 0 })
+    let resync!: () => void
+    let down = false
+    const stop = bindShared({
+      ...h.api,
+      sharedSet: async (...args) => {
+        if (down) throw new Error('offline')
+        return h.api.sharedSet(...args)
+      },
+      onRemoteResync: (cb) => {
+        resync = () => cb(true)
+        return () => {}
+      },
+    }, { ...s.binding, depth: 1 })
+    await settle()
+    down = true
+    s.set({ a: 2, b: 1 })
+    await settle()
+    h.silently('k', '{"a":1,"b":3}')
+    down = false
+    resync()
+    await settle()
+    expect(s.get()).toEqual({ a: 2, b: 3 })
+    expect(JSON.parse(h.values.get('k')!)).toEqual(s.get())
+    expect(h.sets).toHaveLength(1)
+    stop()
+  })
 
   it('호스트에 값이 없으면(이 기능 전의 설치) 지금 값을 한 번 올린다', async () => {
     const h = host()

@@ -1,4 +1,6 @@
-import { readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { readFile, readdir, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 import type { CommanderError } from 'commander'
 import { describe, expect, it } from 'vitest'
@@ -146,6 +148,92 @@ describe('note', () => {
     expect(await readFile(path, 'utf8')).toBe('mine')
     expect(ctx.api.putNotes).toHaveBeenCalledWith('Acme', 'Widgets', '7', { body: 'mine', baseUpdatedAt: 't1' })
   })
+
+  it.each([
+    [0, 'network_error'],
+    [400, 'body_too_large'],
+    [401, 'unauthorized'],
+  ] as const)('저장 실패 %s %s 시 복구 파일에 편집한 내용을 남긴다', async (status, code) => {
+    const ctx = await createTestCtx({
+      api: {
+        putNotes: async () => {
+          throw new ApiError({ status, code })
+        },
+      },
+    })
+    const err = await note(ctx, 'Acme/Widgets#7', { edit: async () => '소중한 내용' }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(CliError)
+    const files = (await readdir(ctx.paths.configDir)).filter((p) => p.startsWith('note-recovery-'))
+    expect(files).toHaveLength(1)
+    const file = join(ctx.paths.configDir, files[0])
+    expect((err as Error).message).toContain(file)
+    expect((err as Error).message).toContain('minmo note Acme/Widgets#7')
+    expect(await readFile(file, 'utf8')).toBe('소중한 내용')
+    if (process.platform !== 'win32') expect((await stat(file)).mode & 0o777).toBe(0o600)
+  })
+
+  it.each([true, false])(
+    '실제 편집 파일을 전송 완료까지 유지하고 복구 경로가 막혀도 보존한다 (성공 %s)',
+    async (success) => {
+      const ctx = await createTestCtx()
+      const editor = join(ctx.paths.configDir, 'test-editor.cjs')
+      const record = join(ctx.paths.configDir, 'editor-path')
+      await writeFile(
+        editor,
+        `const fs = require('node:fs')
+fs.writeFileSync(process.argv[2], '편집한 메모')
+fs.writeFileSync(${JSON.stringify(record)}, process.argv[2])
+`,
+      )
+      const env = { EDITOR: `node "${editor}"` }
+      let observed = ''
+      ctx.api.putNotes.mockImplementation(async (_owner, _repo, _key, input) => {
+        observed = await readFile(await readFile(record, 'utf8'), 'utf8')
+        if (!success) throw new ApiError({ status: 0, code: 'network_error' })
+        return { body: input.body, updatedAt: 't2' }
+      })
+      if (!success) ctx.paths.configDir = editor // 일반 파일 아래에는 사본을 쓸 수 없다
+      const err = await note(ctx, 'Acme/Widgets#7', { env }).catch((e: unknown) => e)
+      const path = await readFile(record, 'utf8')
+      expect(observed).toBe('편집한 메모')
+      if (success) {
+        expect(err).toBeUndefined()
+        expect(existsSync(path)).toBe(false)
+        expect((await readdir(ctx.paths.configDir)).filter((p) => p.endsWith('.md'))).toEqual([])
+      } else {
+        expect((err as Error).message).toContain(path)
+        expect(await readFile(path, 'utf8')).toBe(observed)
+        await unlink(path)
+        await rmdir(dirname(path))
+      }
+    },
+    15000,
+  )
+
+  it('편집기가 저장 후 비정상 종료하면 서버 전송 없이 로컬 편집본을 보존한다', async () => {
+    const ctx = await createTestCtx()
+    const editor = join(ctx.paths.configDir, 'failing-editor.cjs')
+    const record = join(ctx.paths.configDir, 'editor-path')
+    await writeFile(
+      editor,
+      `const fs = require('node:fs')
+fs.writeFileSync(process.argv[2], '에디터에서 편집한 내용')
+fs.writeFileSync(${JSON.stringify(record)}, process.argv[2])
+process.exitCode = 1
+`,
+    )
+    const result = await note(ctx, 'Acme/Widgets#7', { env: { EDITOR: `node "${editor}"` } }).catch((e: unknown) => e)
+    const path = await readFile(record, 'utf8')
+    try {
+      expect(result).toBeInstanceOf(CliError)
+      expect((result as Error).message).toContain(path)
+      expect(await readFile(path, 'utf8')).toBe('에디터에서 편집한 내용')
+      expect(ctx.api.putNotes).not.toHaveBeenCalled()
+    } finally {
+      await unlink(path)
+      await rmdir(dirname(path))
+    }
+  }, 15000)
 
   it('편집기가 CRLF 로 저장해도 바꾸지 않았으면 올리지 않고, 바꿨으면 LF 로 올린다', async () => {
     const ctx = await createTestCtx({ api: { getNotes: async () => ({ body: 'a\nb', updatedAt: 't1' }) } })

@@ -206,7 +206,7 @@ export function Workspace() {
     <TakerActionsProvider value={takerActions}>
     <HostScope alias={connection.ready ? connection.selected : null}>
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className={compact ? 'flex items-center gap-x-2 border-b px-2 py-1' : 'flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 max-md:px-2'}>
+      <header className={compact ? 'flex shrink-0 items-center gap-x-2 border-b px-2 py-1 max-md:gap-x-1' : 'flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2 max-md:gap-x-1 max-md:px-2 max-md:py-1'}>
         <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={showTree ? '작업 화면 보기' : answer ? '세션 목록 보기' : '이슈 목록 보기'} aria-pressed={showTree} onClick={() => setShowTree((v) => !v)}>
           <ListTreeIcon />
         </Button>
@@ -221,7 +221,7 @@ export function Workspace() {
         ) : (
           <span className="flex-1" />
         )}
-        {!compact && auth.me && <span className="text-sm text-muted-foreground">{auth.me.githubLogin}</span>}
+        {!compact && auth.me && <span className="min-w-0 max-w-full truncate text-sm text-muted-foreground" title={auth.me.githubLogin}>{auth.me.githubLogin}</span>}
         {!scoped && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -312,7 +312,7 @@ export function Workspace() {
           </SidebarFrame>
         )}
         <HostScope alias={issueAlias}>
-        <main className={`flex min-w-0 flex-1 flex-col ${showTree ? 'max-md:hidden' : ''}`}>
+        <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto ${showTree ? 'max-md:hidden' : ''}`}>
           {target && selectedId && (
             <>
               {/* 연결 전에는 HostScope 가 이 PC 로 바뀌어 id 가 맞지 않고 [다시 열기] 가 이 PC 에서 연다 — 연결 상태를 대신 보인다 */}

@@ -14,11 +14,14 @@ const strip = (args: string[]) => {
   const a = [...args]
   const i = a.indexOf('-C')
   if (i >= 0) a.splice(i, 2)
+  if (a[0] === '--literal-pathspecs') a.shift()
   return a
 }
 
 function setup(git: (a: string[], opts?: RunOptions) => CmdResult | Promise<CmdResult> = () => ok(), gh = {}) {
-  const fake = createFakeTauri({ gitRun: async (args, opts) => git(strip(args), opts) })
+  const fake = createFakeTauri({
+    gitRun: async (args, opts) => (strip(args)[0] === 'symbolic-ref' ? ok(`refs/heads/${BRANCH}\n`) : git(strip(args), opts)),
+  })
   const github = createFakeGitHub(gh)
   const ops = createGitOps({ tauri: fake.tauri, github })
   const cmds = () => fake.tauri.gitRun.mock.calls.map(([a]) => strip(a))
@@ -44,6 +47,14 @@ describe('AC-09 status --porcelain=v2 파싱', () => {
     expect(files[3]).toMatchObject({ untracked: true })
   })
 
+  it('-z 원본 경로와 한글·탭·줄바꿈·앞뒤 공백을 보존한다', () => {
+    const row = `2 R. N... 100644 100644 100644 ${H} ${H} R100  새\t이름 \0전\n이름\0? [id]/새 글.md\0`
+    expect(parsePorcelainV2(row)).toMatchObject([
+      { path: ' 새\t이름 ', origPath: '전\n이름', xy: 'R.' },
+      { path: '[id]/새 글.md', untracked: true },
+    ])
+  })
+
   it('빈 출력 → 빈 목록', () => {
     expect(parsePorcelainV2('')).toEqual([])
   })
@@ -54,6 +65,7 @@ describe('AC-09 status --porcelain=v2 파싱', () => {
     expect(files.map((f) => f.path)).toEqual(['src/a.ts'])
     const call = t.tauri.gitRun.mock.calls[0]
     expect(strip(call[0])).toContain('--porcelain=v2')
+    expect(strip(call[0])).toContain('-z')
     expect(call[1]?.cwd ?? call[0][call[0].indexOf('-C') + 1]).toBe(CWD)
   })
 })
@@ -61,6 +73,7 @@ describe('AC-09 status --porcelain=v2 파싱', () => {
 describe('AC-09 선택 파일만 스테이징·커밋, 커밋 해시 반환', () => {
   it('선택 파일만 add 하고 해당 경로로 한정해 커밋, 해시 반환', async () => {
     const t = setup((a) => {
+      if (a[0] === 'status') return ok('? src/a.ts\0')
       if (a[0] === 'commit') return ok(`[${BRANCH} abc1234] feat: login\n 1 file changed`)
       if (a[0] === 'rev-parse') return ok(H + '\n')
       return ok()
@@ -80,6 +93,26 @@ describe('AC-09 선택 파일만 스테이징·커밋, 커밋 해시 반환', ()
     expect(commit).not.toContain('--all')
     // 이미 인덱스에 올라간 다른 파일이 섞이지 않도록 pathspec 으로 한정
     expect(commit).toContain('src/a.ts')
+    for (const [args] of t.tauri.gitRun.mock.calls) {
+      if (args.includes('add') || args.includes('commit')) expect(args).toContain('--literal-pathspecs')
+    }
+  })
+
+  it('복사는 원래 경로를 포함하지 않고, 사라진 파일과 겹치는 이름은 거절한다', async () => {
+    const t = setup(() => ok(`2 C. N... 100644 100644 100644 ${H} ${H} C100 copy\0source\0`))
+    await t.ops.commit(CWD, ['copy'], '복사')
+    expect(t.cmds().find((a) => a[0] === 'commit')).toEqual(['commit', '--only', '-m', '복사', '--', 'copy'])
+    await expect(t.ops.commit(CWD, ['none'], '실패')).rejects.toThrow('새로고침')
+    const dup = setup(() => ok(`1 D. N... 100644 000000 000000 ${H} ${H} source\0? source\0`))
+    await expect(dup.ops.commit(CWD, ['source'], '실패')).rejects.toThrow('새로고침')
+    expect(dup.cmds().some((a) => a[0] === 'commit')).toBe(false)
+  })
+
+  it('현재 브랜치가 다르면 add, commit, push를 시작하지 않는다', async () => {
+    const t = setup(() => ok('? a.ts\0'))
+    await expect(t.ops.commit(CWD, ['a.ts'], '변경', 'other')).rejects.toThrow('브랜치')
+    await expect(t.ops.push(CWD, 'other')).rejects.toThrow('브랜치')
+    expect(t.cmds().some((a) => ['add', 'commit', 'push'].includes(a[0]))).toBe(false)
   })
 
   it('선택 파일이 없으면 커밋하지 않는다', async () => {

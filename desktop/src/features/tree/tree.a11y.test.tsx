@@ -16,6 +16,7 @@ import { useSetupStore } from '../../store/setup'
 import { useUiStore } from '../../store/ui'
 import { createFakeApi, createFakeGitHub, createFakeTauri, fail, ok } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
+import { fileDrafts } from '../files/fileDrafts'
 import { WorktreeProvider } from '../issue/useWorktree'
 import { IssueRow } from './IssueRow'
 import { registerLocalRepo } from './localRepos'
@@ -217,8 +218,15 @@ describe('AX-04 비활성 "worktree 삭제" 의 사유를 항목에서 읽을 �
 
   it('#119 ★기타 삭제 확인 대화상자는 "기타" 로 보인다(번호 없음)', async () => {
     const id = worktreeId('my-org', 'widgets', 'etc')
-    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/etc', branch: 'etc' } } })
-    renderRow(ETC, { hasWorktree: true, gitRun: async (args) => (args.includes('status') ? ok(' M a.ts\n') : args.includes('rev-list') ? ok('0\n') : ok()) })
+    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/etc', main: '/w/main', branch: 'etc' } } })
+    renderRow(ETC, {
+      hasWorktree: true,
+      gitRun: async (args) => {
+        if (args.includes('--show-toplevel')) return ok(`/w/etc\n/w/main/.git\n${'a'.repeat(40)}\n`)
+        if (args.includes('list')) return ok(`worktree /w/etc\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/etc\n`)
+        return args.includes('status') ? ok(' M a.ts\0') : args.includes('rev-list') ? ok('0\n') : ok()
+      },
+    })
     fireEvent.contextMenu(screen.getByTestId('issue-row-etc'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'worktree 삭제' }))
     const dialog = await screen.findByRole('dialog')
@@ -235,10 +243,65 @@ describe('AX-04 비활성 "worktree 삭제" 의 사유를 항목에서 읽을 �
   })
 })
 
+describe('저장 안 한 편집 내용도 삭제 전 확인한다', () => {
+  const id = worktreeId('my-org', 'widgets', '42')
+  const draft = { text: 'updated', saved: 'original', version: 'v1' }
+  beforeEach(() => {
+    fileDrafts.clear()
+    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', main: '/w/main', branch: 'feature' } } })
+    fileDrafts.set(id, 'README.md', draft)
+  })
+
+  async function prompt() {
+    const calls: string[][] = []
+    renderRow(ISSUE, {
+      hasWorktree: true,
+      gitRun: async (args) => {
+        calls.push(args)
+        if (args.includes('--show-toplevel')) return ok(`/w/42\n/w/main/.git\n${'a'.repeat(40)}\n`)
+        if (args.includes('list')) return ok(`worktree /w/42\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/feature\n`)
+        return args.includes('rev-list') ? ok('0\n') : ok()
+      },
+    })
+    fireEvent.contextMenu(screen.getByTestId('issue-row-42'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'worktree 삭제' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveAccessibleDescription(/저장하지 않은 파일 1개.*README.md/)
+    expect(calls.some((a) => a.includes('remove'))).toBe(false)
+    return { dialog: within(dialog), calls }
+  }
+
+  it('취소하면 편집 내용을 유지한다', async () => {
+    const { dialog } = await prompt()
+    fireEvent.click(dialog.getByRole('button', { name: '취소' }))
+    expect(fileDrafts.get(id, 'README.md')).toBe(draft)
+    fileDrafts.clear()
+  })
+
+  it('저장 후 닫기는 작업 폴더와 새 본문을 유지한다', async () => {
+    const { dialog, calls } = await prompt()
+    fireEvent.click(dialog.getByRole('button', { name: '저장 후 닫기' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(fileDrafts.get(id, 'README.md')?.saved).toBe('updated')
+    expect(calls.some((a) => a.includes('remove'))).toBe(false)
+    fileDrafts.clear()
+  })
+
+  it('확인 도중 편집한 내용은 앞선 승인으로 버리지 않는다', async () => {
+    const { dialog, calls } = await prompt()
+    fileDrafts.set(id, 'README.md', { ...draft, text: 'newer' })
+    fireEvent.click(dialog.getByRole('button', { name: '변경 버리고 삭제' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('달라졌습니다')
+    expect(calls.some((a) => a.includes('remove'))).toBe(false)
+    expect(fileDrafts.get(id, 'README.md')?.text).toBe('newer')
+    fileDrafts.clear()
+  })
+})
+
 describe('F-4 삭제 전 검사 실패 → 확인 대화상자에 "개수 확인 불가" 표시', () => {
   it('git status 실패 → 미커밋 개수 불명 문구 + 삭제 버튼(확인 필요)', async () => {
     const id = worktreeId('my-org', 'widgets', '42')
-    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', branch: 'issue/42-add-login' } } })
+    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', main: '/w/main', branch: 'issue/42-add-login' } } })
     renderRow(ISSUE, {
       hasWorktree: true,
       gitRun: async (args) => (args.includes('status') ? fail('fatal: index locked', 128) : args.includes('rev-list') ? ok('0\n') : ok()),
@@ -254,7 +317,7 @@ describe('F-4 삭제 전 검사 실패 → 확인 대화상자에 "개수 확인
 describe('AX-23 삭제 확인 대화상자: 데이터 손실 경고는 설명, 삭제 실패는 role=alert (CR-14a)', () => {
   it('미커밋·미push 경고 문구가 대화상자의 접근 가능한 설명에 들어 있다', async () => {
     const id = worktreeId('my-org', 'widgets', '42')
-    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', branch: 'issue/42-add-login' } } })
+    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', main: '/w/main', branch: 'issue/42-add-login' } } })
     renderRow(ISSUE, {
       hasWorktree: true,
       gitRun: async (args) => (args.includes('status') ? ok(' M a.ts\n M b.ts\n') : args.includes('rev-list') ? ok('3\n') : ok()),
@@ -262,16 +325,16 @@ describe('AX-23 삭제 확인 대화상자: 데이터 손실 경고는 설명, �
     fireEvent.contextMenu(screen.getByTestId('issue-row-42'))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'worktree 삭제' }))
     const dialog = await screen.findByRole('dialog')
-    expect(dialog).toHaveAccessibleDescription(/미커밋 변경 2\s*개, 미push 커밋 3\s*개\. 삭제하면 이 변경을 잃게 됩니다\. 계속할까요\?/)
+    expect(dialog).toHaveAccessibleDescription(/미커밋 변경 2\s*개, 미push 커밋 3\s*개\. 폴더를 삭제하면 커밋하지 않은 변경/)
     // 경고는 본문 별도 문단이 아니라 설명(DialogDescription) 안에 있다
     const describedBy = dialog.getAttribute('aria-describedby')
     expect(describedBy).toBeTruthy()
-    expect(document.getElementById(describedBy!)).toHaveTextContent(/삭제하면 이 변경을 잃게 됩니다/)
+    expect(document.getElementById(describedBy!)).toHaveTextContent(/Git에서 무시한 파일을 잃게 됩니다/)
   })
 
   it('"개수 확인 불가" 경고도 설명에 들어 있다', async () => {
     const id = worktreeId('my-org', 'widgets', '42')
-    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', branch: 'issue/42-add-login' } } })
+    useUiStore.setState({ worktreePathMap: { [id]: { path: '/w/42', main: '/w/main', branch: 'issue/42-add-login' } } })
     renderRow(ISSUE, {
       hasWorktree: true,
       gitRun: async (args) => (args.includes('status') ? fail('fatal: index locked', 128) : args.includes('rev-list') ? ok('0\n') : ok()),

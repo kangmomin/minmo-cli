@@ -36,6 +36,19 @@ beforeEach(() => {
 })
 
 describe('pairSyncOnce', () => {
+  it('합친 충돌 사본이 1 MiB를 넘으면 로컬 반영과 전체 사본 업로드를 모두 보류한다', async () => {
+    localStorage.setItem('minmo-pair-sync:p1', '100')
+    const remote = doc([note('1', 'a'.repeat(540_000), 300), note('2', 'other', 150)])
+    const mine = doc([note('1', 'b'.repeat(540_000), 200)])
+    const t = setup({ rev: 3, payload: { doc: remote, repos: ['a/b'] } }, mine)
+    await expect(pairSyncOnce(t.deps)).rejects.toThrow(/acme\/app#1.*1 MiB/)
+    expect(t.api.syncImport).not.toHaveBeenCalled()
+    expect(t.client.put).not.toHaveBeenCalled()
+    expect(t.state.payload.doc).toBe(remote)
+    expect(useReposStore.getState().added).toEqual([])
+    expect(localStorage.getItem('minmo-pair-sync:p1')).toBe('100')
+  })
+
   it('서버 사본에만 있는 메모는 이 PC 로 받고, 이 PC 에만 있는 것은 서버로 올린다', async () => {
     const t = setup({ rev: 3, payload: { doc: doc([note('2', 'from other', 20)]), repos: ['a/b'] } }, doc([note('1', 'mine', 10)]))
     const r = await pairSyncOnce(t.deps)

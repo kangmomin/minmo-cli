@@ -1,4 +1,3 @@
-// 원격 호스트에 남기는 것: credentials.json(0600) — 로그인 세션.
 // 이전 버전이 남긴 config.json·state.json(로컬 모드·worktree 기록)은 더 읽지 않는다.
 import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'

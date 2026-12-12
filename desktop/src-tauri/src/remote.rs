@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State as AxState};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -58,6 +58,7 @@ const ALLOWED: &[&str] = &[
     "ptyReconnect",
     "ptyList",
     "ptyProcesses",
+    "ptyProcessesBatch",
     "claudeSubagents",
     "claudeLastReply",
     "agentUsage",
@@ -83,6 +84,7 @@ const ALLOWED: &[&str] = &[
     "createDir",
     "renamePath",
     "removePath",
+    "cleanupLegacyE2e",
     "appVersion",
     "sharedGet",
     "sharedSet",
@@ -286,6 +288,13 @@ fn tailscale_addrs(all: &[Ipv4Addr]) -> Vec<Ipv4Addr> {
 }
 
 fn listen_addrs(lan: bool) -> Vec<(Ipv4Addr, &'static str)> {
+    // Why: 격리 검증용 호스트가 실제 Tailscale 네트워크에 열리지 않게 한다.
+    if cfg!(debug_assertions)
+        && profile::isolated()
+        && std::env::var("MINMO_REMOTE_TEST_LOCAL_ONLY").as_deref() == Ok("1")
+    {
+        return vec![(Ipv4Addr::LOCALHOST, "local")];
+    }
     let all = interface_addrs();
     pick_addrs(&all, &tailscale_addrs(&all), lan)
 }
@@ -344,7 +353,9 @@ pub struct RemoteManager {
     pairings: Pairings,
     listeners: Mutex<Listeners>,
     /// 붙은 기기에 보낼 이벤트(JSON 한 줄)
-    events: broadcast::Sender<String>,
+    events: broadcast::Sender<Utf8Bytes>,
+    agent_events: broadcast::Sender<Utf8Bytes>,
+    instance: Option<String>,
     shared_revs: Mutex<HashMap<String, u64>>,
     /// 열려 있는 WebSocket 수(기기 확인 전 포함)
     sockets: std::sync::atomic::AtomicUsize,
@@ -372,6 +383,10 @@ impl RemoteManager {
                 error: None,
             }),
             events: broadcast::channel(1024).0,
+            agent_events: broadcast::channel(32).0,
+            instance: random_bytes::<16>()
+                .ok()
+                .map(|id| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(id)),
             shared_revs: Mutex::new(HashMap::new()),
             sockets: std::sync::atomic::AtomicUsize::new(0),
             pending: Mutex::new(HashMap::new()),
@@ -380,6 +395,30 @@ impl RemoteManager {
             http: reqwest::Client::new(),
             agents: Mutex::new("[]".to_string()),
             peers_path: config_dir.join("peers.json"),
+        }
+    }
+
+    fn subscribe(&self, agents_only: bool) -> broadcast::Receiver<Utf8Bytes> {
+        if agents_only {
+            self.agent_events.subscribe()
+        } else {
+            self.events.subscribe()
+        }
+    }
+
+    fn forward_event(&self, name: &str, payload: &str) {
+        // Why: 현황만 받는 다른 PC에는 터미널 출력을 만들거나 보내지 않는다.
+        let screens = self.events.receiver_count() > 0;
+        let agents = name == "agents-changed" && self.agent_events.receiver_count() > 0;
+        if !screens && !agents {
+            return;
+        }
+        let line = Utf8Bytes::from(format!(r#"{{"event":"{name}","payload":{payload}}}"#));
+        if screens {
+            let _ = self.events.send(line.clone());
+        }
+        if agents {
+            let _ = self.agent_events.send(line);
         }
     }
 
@@ -653,13 +692,9 @@ pub fn init(app: &AppHandle) {
     for name in FORWARDED_EVENTS {
         let handle = app.clone();
         app.listen_any(*name, move |e| {
-            let mgr = handle.state::<RemoteManager>();
-            // 붙은 기기가 없으면 보내지 않는다(터미널 출력은 양이 많다)
-            if mgr.events.receiver_count() > 0 {
-                let _ = mgr
-                    .events
-                    .send(format!(r#"{{"event":"{name}","payload":{}}}"#, e.payload()));
-            }
+            handle
+                .state::<RemoteManager>()
+                .forward_event(name, e.payload());
         });
     }
     let handle = app.clone();
@@ -830,26 +865,41 @@ impl Drop for Connected {
     }
 }
 
+async fn send_frame(socket: &mut WebSocket, frame: Message) -> bool {
+    // Why: 읽지 않는 기기에 쓰느라 연결 슬롯과 대기 응답을 계속 붙잡아 두지 않는다.
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), socket.send(frame)).await,
+        Ok(Ok(()))
+    )
+}
+
+fn reply(id: u64, result: Result<Value, String>) -> String {
+    match result {
+        Ok(v) => json!({ "id": id, "ok": true, "value": v }),
+        Err(e) => json!({ "id": id, "ok": false, "error": e }),
+    }
+    .to_string()
+}
+
 async fn ws_session(ctx: Ctx, mut socket: WebSocket) {
-    // 첫 메시지는 기기 토큰이어야 한다(브라우저 WebSocket 은 헤더를 붙일 수 없다)
     let first = tokio::time::timeout(Duration::from_secs(10), socket.recv()).await;
-    let token = match first {
-        Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<Value>(t.as_str())
-            .ok()
-            .and_then(|v| v.get("auth").and_then(Value::as_str).map(str::to_string)),
-        // 시간 안에 토큰이 오지 않았다(느린 연결) — "거절"로 답하지 않고 닫는다. 거절로 답하면 화면이 등록을 지운다
-        Err(_) | Ok(None) | Ok(Some(Err(_))) => return,
-        _ => None,
+    let hello = match first {
+        Ok(Some(Ok(Message::Text(t)))) => serde_json::from_str::<Value>(t.as_str()).ok(),
+        // Why: 시간 초과를 거절로 답하면 등록된 토큰을 화면에서 지운다.
+        _ => return,
     };
-    let Some(device) = token.and_then(|t| ctx.mgr().device_of(&t)) else {
-        let _ = socket.send(Message::Text(r#"{"auth":false}"#.into())).await;
+    let token = hello.as_ref().and_then(|v| v.get("auth")?.as_str());
+    let Some(device) = token.and_then(|t| ctx.mgr().device_of(t)) else {
+        send_frame(&mut socket, Message::Text(r#"{"auth":false}"#.into())).await;
         return;
     };
-    if socket
-        .send(Message::Text(r#"{"auth":true}"#.into()))
-        .await
-        .is_err()
-    {
+    let agents_only = hello
+        .as_ref()
+        .and_then(|v| v.get("agentsOnly")?.as_bool())
+        .unwrap_or(false);
+    let mut events = ctx.mgr().subscribe(agents_only);
+    let auth = json!({ "auth": true, "instance": ctx.mgr().instance }).to_string();
+    if !send_frame(&mut socket, Message::Text(auth.into())).await {
         return;
     }
     if let Ok(mut m) = ctx.mgr().connected.lock() {
@@ -862,44 +912,71 @@ async fn ws_session(ctx: Ctx, mut socket: WebSocket) {
     ctx.mgr().touch(&device);
     let _ = ctx.app.emit("remote-changed", ());
 
-    let mut events = ctx.mgr().events.subscribe();
-    // 호출은 오래 걸릴 수 있으므로(git fetch 등) 따로 돌리고 결과만 이 채널로 모은다 — 그동안 터미널 입력이 막히지 않게
-    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<String>(128);
+    // Why: 글자마다 별도 태스크를 만들면 입력 순서가 바뀐다. 긴 Git 호출과 분리해 받은 순서대로 쓴다.
+    let (input_tx, mut input_rx) = tokio::sync::mpsc::channel::<(u64, Value)>(256);
+    let (writer, replies) = (ctx.clone(), reply_tx.clone());
+    let input_task = tokio::spawn(async move {
+        while let Some((id, args)) = input_rx.recv().await {
+            let result = call(&writer, "ptyWrite", args).await;
+            if replies.send(reply(id, result)).await.is_err() {
+                break;
+            }
+        }
+    });
     let mut check = tokio::time::interval(Duration::from_secs(5));
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_read = Instant::now();
+    let mut probe: Option<Instant> = None;
     loop {
         tokio::select! {
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break };
+                if matches!(msg, Message::Close(_)) { break }
+                last_read = Instant::now();
+                probe = None;
                 let Message::Text(t) = msg else { continue };
                 let Ok(req) = serde_json::from_str::<Value>(t.as_str()) else { continue };
                 let (Some(id), Some(method)) = (req.get("id").and_then(Value::as_u64), req.get("method").and_then(Value::as_str)) else { continue };
+                if method == "ping" {
+                    if !send_frame(&mut socket, Message::Text(reply(id, Ok(Value::Null)).into())).await { break }
+                    continue;
+                }
                 let args = req.get("args").cloned().unwrap_or(Value::Array(Vec::new()));
+                if method == "ptyWrite" {
+                    if input_tx.try_send((id, args)).is_err() { break }
+                    continue;
+                }
                 let (ctx, method, tx) = (ctx.clone(), method.to_string(), reply_tx.clone());
                 tauri::async_runtime::spawn(async move {
-                    let out = match call(&ctx, &method, args).await {
-                        Ok(v) => json!({ "id": id, "ok": true, "value": v }),
-                        Err(e) => json!({ "id": id, "ok": false, "error": e }),
-                    };
-                    let _ = tx.send(out.to_string());
+                    let result = call(&ctx, &method, args).await;
+                    let _ = tx.send(reply(id, result)).await;
                 });
             }
             Some(out) = reply_rx.recv() => {
-                if socket.send(Message::Text(out.into())).await.is_err() { break }
+                if !send_frame(&mut socket, Message::Text(out.into())).await { break }
             }
             ev = events.recv() => match ev {
-                Ok(line) => if socket.send(Message::Text(line.into())).await.is_err() { break },
-                // 너무 밀려 일부를 놓쳤다 — 화면이 터미널을 다시 붙여(지난 출력으로) 맞추게 알린다
+                Ok(line) => if !send_frame(&mut socket, Message::Text(line)).await { break },
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if socket.send(Message::Text(r#"{"event":"lagged","payload":null}"#.into())).await.is_err() { break }
+                    // Why: 복구 요청은 지금까지의 상태를 가져온다. 그 앞의 오래된 이벤트를 다시 보내지 않는다.
+                    events = events.resubscribe();
+                    if !send_frame(&mut socket, Message::Text(r#"{"event":"lagged","payload":null}"#.into())).await { break }
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = check.tick() => {
-                // 이 PC 에서 기기를 끊었거나 원격 접속을 껐으면 바로 닫는다
                 if !ctx.mgr().device_exists(&device) { break }
+                if let Some(sent) = probe {
+                    if sent.elapsed() >= Duration::from_secs(15) { break }
+                } else if last_read.elapsed() >= Duration::from_secs(20) {
+                    if !send_frame(&mut socket, Message::Ping(Default::default())).await { break }
+                    probe = Some(Instant::now());
+                }
             }
         }
     }
+    input_task.abort();
 }
 
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, i: usize) -> Result<T, String> {
@@ -918,7 +995,16 @@ async fn call(ctx: &Ctx, method: &str, args: Value) -> Result<Value, String> {
     let ok = |v: Result<(), String>| v.map(|()| Value::Null);
     let to = |v: Result<Value, serde_json::Error>| v.map_err(|e| e.to_string());
     match method {
-        "ptyWrite" => ok(pty::pty_write(ptys(), arg(&args, 0)?, arg(&args, 1)?)),
+        "ptyWrite" => {
+            let app = app.clone();
+            let (id, data) = (arg(&args, 0)?, arg(&args, 1)?);
+            let written = tauri::async_runtime::spawn_blocking(move || {
+                pty::pty_write(app.state::<pty::PtyState>(), id, data)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            ok(written)
+        }
         "ptyResize" => ok(pty::pty_resize(
             app.clone(),
             ptys(),
@@ -944,10 +1030,23 @@ async fn call(ctx: &Ctx, method: &str, args: Value) -> Result<Value, String> {
             pty::pty_spawn(app.clone(), ptys(), o.cwd, o.cols, o.rows, o.remote, o.key)
                 .map(Value::String)
         }
-        "ptyFind" => to(serde_json::to_value(pty::pty_find(ptys(), arg(&args, 0)?)?)),
+        "ptyFind" => to(serde_json::to_value(pty::remote_find(
+            ptys(),
+            &arg::<String>(&args, 0)?,
+            arg(&args, 1)?,
+        )?)),
         // [지금 재접속]·[재접속] — 끊긴 패널을 보는 어느 화면에서든 바로 누를 수 있어야 해서 직접 처리한다
         "ptyReconnect" => ok(pty_reconnect::pty_reconnect(ptys(), arg(&args, 0)?)),
         "ptyList" => to(serde_json::to_value(pty::pty_list(ptys())?)),
+        // Why: 호스트 창이 아직 로딩 중이어도 원격 화면은 시작하고 터미널 상태를 받아야 한다.
+        "homeDir" => crate::commands::fs::home_dir(app.clone()).map(Value::String),
+        "platform" => Ok(Value::from(crate::commands::fs::os_platform())),
+        "ptyProcessesBatch" => to(serde_json::to_value(
+            pty::pty_processes_batch(ptys(), arg(&args, 0)?).await?,
+        )),
+        "ptyProcesses" => to(serde_json::to_value(
+            pty::pty_processes(ptys(), arg(&args, 0)?).await?,
+        )),
         "sharedGet" => to(serde_json::to_value(
             ctx.mgr().shared_get(&arg::<String>(&args, 0)?)?,
         )),
@@ -1957,6 +2056,34 @@ mod tests {
         for e in ["pty-data", "pty-exit", "pty-resized", "pty-link"] {
             assert!(FORWARDED_EVENTS.contains(&e), "{e}");
         }
+    }
+
+    #[test]
+    fn agent_subscriptions_skip_output_bursts_and_receive_the_latest_rows() {
+        let dir = std::env::temp_dir().join("minmo-remote-event-test");
+        let manager = RemoteManager::new(&dir);
+        let mut peer = manager.subscribe(true);
+        let mut screen = manager.subscribe(false);
+        for _ in 0..2048 {
+            manager.forward_event("pty-data", r#"{"id":"pty-1","data":"a"}"#);
+        }
+        assert!(matches!(
+            screen.try_recv(),
+            Err(broadcast::error::TryRecvError::Lagged(_))
+        ));
+        screen = screen.resubscribe();
+        assert!(matches!(
+            peer.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        manager.forward_event("agents-changed", r#"[{"paneId":"abc"}]"#);
+        let rows = peer.try_recv().unwrap();
+        assert_eq!(rows, screen.try_recv().unwrap());
+        assert_eq!(
+            serde_json::from_str::<Value>(rows.as_str()).unwrap(),
+            json!({"event":"agents-changed", "payload":[{"paneId":"abc"}]})
+        );
+        assert_ne!(manager.instance, RemoteManager::new(&dir).instance);
     }
 
     #[test]

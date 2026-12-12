@@ -325,6 +325,12 @@ impl Scrollback {
         pty_link::reattach_prelude(&self.modes, rows, clear_title)
     }
 
+    // Why: 화면의 위치는 UTF-8 바이트 수다. 남아 있는 범위와 글자 경계가 맞을 때만 이어 보낸다.
+    fn since(&self, offset: u64) -> Option<&str> {
+        let missing = usize::try_from(self.total.checked_sub(offset)?).ok()?;
+        self.text.get(self.text.len().checked_sub(missing)?..)
+    }
+
     /// 나중에 붙는 화면이 먼저 그릴 글과, 프로그램에 화면 전체를 다시 그리게 해야 하는지를 돌려준다.
     /// 앞을 버린 적이 없으면 보관한 출력이 전부이므로 그대로 다시 그리면 정확하다. 버린 뒤에는 모드(대체 화면·마우스 등)를
     /// 켠 시퀀스가 사라졌을 수 있어 지금 상태를 앞에 붙인다. 대체 화면의 프로그램은 바뀐 칸만 보내므로, 남은 꼬리는
@@ -901,6 +907,7 @@ pub struct PtyFound {
     pub(crate) scrollback: String,
     /// scrollback 이 담은 마지막 위치(전체 출력 길이) — 이보다 뒤의 pty-data 만 이어서 그린다
     pub(crate) offset: u64,
+    resumed: bool,
     cols: u16,
     rows: u16,
     /// 지금 연결 상태 — 늦게 붙은 화면이 재접속 중·실패 안내로 바로 시작한다(AC-09)
@@ -932,9 +939,29 @@ pub(crate) fn take(sessions: &mut HashMap<String, PtySession>, id: &str) -> Opti
     Some(s)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct PtyCursor {
+    id: String,
+    offset: u64,
+    cols: u16,
+    rows: u16,
+}
+
 /// key 의 터미널이 살아 있으면 돌려준다. 셸이 끝난 로컬 터미널은 치운다(그 패널은 새 터미널을 만들 수 있다).
 /// 원격 터미널은 끊겨도 치우지 않는다 — 재접속 감독이 끝을 정한다
 pub(crate) fn find(hub: &Hub, key: &str) -> Result<Option<PtyFound>, String> {
+    find_since(hub, key, None)
+}
+
+pub(crate) fn remote_find(
+    state: State<'_, PtyState>,
+    key: &str,
+    cursor: Option<PtyCursor>,
+) -> Result<Option<PtyFound>, String> {
+    find_since(&state.hub, key, cursor)
+}
+
+fn find_since(hub: &Hub, key: &str, cursor: Option<PtyCursor>) -> Result<Option<PtyFound>, String> {
     let ended = {
         let mut sessions = hub.sessions.lock().map_err(err)?;
         let Some(id) = sessions
@@ -946,10 +973,17 @@ pub(crate) fn find(hub: &Hub, key: &str) -> Result<Option<PtyFound>, String> {
         };
         let s = sessions.get_mut(&id).ok_or("pty 없음")?;
         if s.remote.is_some() || s.proc.alive() {
-            let (scrollback, offset, repaint) = {
+            let (scrollback, offset, repaint, resumed) = {
                 let sb = s.scrollback.lock().map_err(err)?;
-                let (text, repaint) = sb.restore();
-                (text, sb.total, repaint)
+                let delta = cursor
+                    .filter(|c| c.id == id && c.cols == s.cols && c.rows == s.rows)
+                    .and_then(|c| sb.since(c.offset));
+                if let Some(text) = delta {
+                    (text.to_owned(), sb.total, false, true)
+                } else {
+                    let (text, repaint) = sb.restore();
+                    (text, sb.total, repaint, false)
+                }
             };
             // 크기를 한 줄 줄였다 되돌리면 ConPTY 와 전체 화면 프로그램이 화면 전체를 다시 보낸다. 그 출력은 offset 뒤의
             // pty-data 로 가므로 붙는 화면이 이어서 그린다. 크기는 그대로이므로 pty-resized 는 알리지 않는다.
@@ -963,6 +997,7 @@ pub(crate) fn find(hub: &Hub, key: &str) -> Result<Option<PtyFound>, String> {
                 id,
                 scrollback,
                 offset,
+                resumed,
                 cols: s.cols,
                 rows: s.rows,
                 link: LinkView::from(&s.link),
@@ -1413,22 +1448,42 @@ async fn kill_sessions(sessions: Vec<PtySession>) -> Result<(), String> {
 /// 원격(ssh) 세션은 이 PC 에서 ssh 만 보이므로 빈 목록이다(원격은 터미널 제목으로 감지한다).
 #[tauri::command]
 pub async fn pty_processes(state: State<'_, PtyState>, id: String) -> Result<Vec<String>, String> {
-    let pid = {
+    // 이전 버전의 원격 화면에서도 쓸 수 있게 단일 요청은 유지한다.
+    let mut result = pty_processes_batch(state, vec![id.clone()]).await?;
+    Ok(result.remove(&id).unwrap_or_default())
+}
+
+/// 터미널마다 OS 프로세스 목록을 새로 읽지 않는다. 잠금은 PID 수집 직후 해제한다.
+#[tauri::command]
+pub async fn pty_processes_batch(
+    state: State<'_, PtyState>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let roots: HashMap<_, _> = {
         let sessions = state.hub.sessions.lock().map_err(err)?;
-        match sessions.get(&id) {
-            Some(s) if s.remote.is_none() => s.proc.child.process_id(),
-            _ => None,
-        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let session = sessions.get(&id)?;
+                if session.remote.is_some() {
+                    return None;
+                }
+                Some((id, session.proc.child.process_id()?))
+            })
+            .collect()
     };
-    match pid {
-        // 프로세스 목록 조회는 잠깐 블로킹된다 — 메인(UI) 스레드에서 하지 않는다
-        Some(pid) => {
-            tauri::async_runtime::spawn_blocking(move || super::procs::descendant_names(pid))
-                .await
-                .map_err(err)?
-        }
-        None => Ok(Vec::new()),
+    if roots.is_empty() {
+        return Ok(HashMap::new());
     }
+    tauri::async_runtime::spawn_blocking(move || {
+        super::procs::ProcessTree::capture().map(|tree| {
+            roots
+                .into_iter()
+                .map(|(id, pid)| (id, tree.descendants(pid)))
+                .collect()
+        })
+    })
+    .await
+    .map_err(err)?
 }
 
 #[tauri::command]
@@ -1452,8 +1507,15 @@ pub fn kill_all(state: &PtyState) {
 pub fn kill_unkeyed(state: &PtyState) {
     let procs: Vec<Proc> = match state.hub.sessions.lock() {
         Ok(mut s) => {
-            let ids: Vec<String> = s.iter().filter(|(_, v)| v.key.is_none()).map(|(k, _)| k.clone()).collect();
-            ids.iter().filter_map(|id| s.remove(id)).map(|v| v.proc).collect()
+            let ids: Vec<String> = s
+                .iter()
+                .filter(|(_, v)| v.key.is_none())
+                .map(|(k, _)| k.clone())
+                .collect();
+            ids.iter()
+                .filter_map(|id| s.remove(id))
+                .map(|v| v.proc)
+                .collect()
         }
         Err(_) => return,
     };
@@ -1655,6 +1717,22 @@ mod tests {
         assert_eq!(sb.text.len(), SCROLLBACK_LIMIT);
         // 버린 것까지 센 전체 길이를 돌려준다
         assert_eq!(end, SCROLLBACK_LIMIT as u64 + 10);
+    }
+
+    #[test]
+    fn resume_uses_utf8_bytes_and_requires_a_retained_boundary() {
+        let mut sb = Scrollback::default();
+        let start = sb.push("시작\r\n");
+        let end = sb.push("봄🌱\r\n");
+        assert_eq!(sb.since(start), Some("봄🌱\r\n"));
+        assert_eq!(sb.since(start + 1), None);
+        assert_eq!(sb.since(end), Some(""));
+        assert_eq!(sb.since(end + 1), None);
+        assert_eq!(sb.since(u64::MAX), None);
+        let tail = sb.push(&format!("{}\n", "x".repeat(SCROLLBACK_LIMIT + 10)));
+        assert_eq!(sb.since(start), None);
+        sb.push("\n끝");
+        assert_eq!(sb.since(tail), Some("\n끝"));
     }
 
     #[test]

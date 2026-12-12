@@ -41,6 +41,7 @@ export function createFakeTauri(overrides: Partial<TauriApi> = {}) {
     onPtyExit: async () => () => {},
     onPtyResized: async () => () => {},
     ptyReconnect: async () => {},
+    ptyNetworkRestored: async () => 0,
     onPtyLink: async (cb) => {
       linkListeners.add(cb)
       return () => {
@@ -106,7 +107,9 @@ export function createFakeTauri(overrides: Partial<TauriApi> = {}) {
     createDir: async () => {},
     renamePath: async () => {},
     removePath: async () => {},
+    cleanupLegacyE2e: async () => {},
     ptyProcesses: async () => [],
+    ptyProcessesBatch: async (ids) => Object.fromEntries(await Promise.all(ids.map(async (id) => [id, (await overrides.ptyProcesses?.(id)) ?? []]))),
     claudeSubagents: async () => [],
     claudeLastReply: async () => null,
     jevDecide: async () => '',

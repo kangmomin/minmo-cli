@@ -82,19 +82,31 @@ export function App() {
 
   useEffect(() => {
     if (!baseUrl) return
-    let cancelled = false
-    createAppDeps(queryClient, baseUrl)
-      .then((d) => {
-        if (cancelled) return
-        // 이전 서버에서 읽은 캐시를 새 서버의 값으로 착각하지 않게
-        queryClient.clear()
-        setBound({ url: baseUrl, deps: d })
-      })
-      .catch((e: unknown) => !cancelled && setBootError(e instanceof Error ? e.message : String(e)))
-    return () => {
-      cancelled = true
+    let version = 0
+    let ready = false
+    const start = () => {
+      if (ready) return
+      const requested = ++version
+      setBootError(null)
+      void createAppDeps(queryClient, baseUrl)
+        .then((d) => {
+          if (requested !== version) return
+          ready = true
+          queryClient.clear()
+          setBound({ url: baseUrl, deps: d })
+        })
+        .catch((e: unknown) => {
+          if (requested === version) setBootError(e instanceof Error ? e.message : String(e))
+        })
     }
-  }, [queryClient, baseUrl])
+    // Why: 첫 연결에서 홈 디렉터리를 받기 전에 끊겨도 초기화를 다시 시작할 수 있어야 한다.
+    const unresync = tauri.onRemoteResync?.(start)
+    start()
+    return () => {
+      version++
+      unresync?.()
+    }
+  }, [queryClient, baseUrl, tauri])
 
   const deps = bound && bound.url === baseUrl ? bound.deps : null
 

@@ -17,7 +17,8 @@ export type IssueTarget = {
   title: string
 }
 
-export type WorktreeEntry = { path: string; branch: string }
+/** Why: main은 생성 당시의 저장소 위치다. 이전 버전의 기록에는 없다. */
+export type WorktreeEntry = { path: string; branch: string; main?: string }
 
 /**
  * 이슈의 브랜치명 + 경로 템플릿 컨텍스트. openIssue·트리 "경로 변경됨" 배지(EC-24)·설정 미리보기가
@@ -67,9 +68,11 @@ export async function lacksOrigin(gitRun: GitHost['gitRun'], cwd: string): Promi
 async function tryCountUnpushed(gitRun: GitHost['gitRun'], cwd: string): Promise<number | null> {
   let not = ['--remotes=origin']
   if (await lacksOrigin(gitRun, cwd)) {
-    const head = await gitRun(['-C', cwd, 'symbolic-ref', '--short', 'HEAD'])
-    const branch = head.code === 0 ? head.stdout.trim() : ''
-    not = branch ? [`--exclude=${branch}`, '--branches'] : ['--branches']
+    // Why: 같은 이름의 태그가 있으면 --short 결과가 heads/…로 바뀌어 자신의 커밋까지 제외할 수 있다.
+    const head = await gitRun(['-C', cwd, 'symbolic-ref', '--quiet', 'HEAD'])
+    const ref = head.stdout.trim()
+    if (head.code !== 0 || !ref.startsWith('refs/heads/')) return null
+    not = [`--exclude=${ref.slice('refs/heads/'.length)}`, '--branches']
   }
   const r = await gitRun(['-C', cwd, 'rev-list', '--count', 'HEAD', '--not', ...not])
   if (r.code !== 0) return null
@@ -104,6 +107,7 @@ export type WorktreeErrorCode =
   | 'branch_conflicts_etc'
   | 'git_failed'
   | 'server_required'
+  | 'worktree_changed'
   | 'not_found'
   | 'path_not_absolute'
 
@@ -135,7 +139,18 @@ export type OpenIssueResult = {
 
 /** 삭제 전 검사. null = git 실패로 개수 불명 → 데이터 손실 방지를 위해 확인을 요구한다(EC-15) */
 export type DeleteCheck = { uncommitted: number | null; unpushed: number | null }
-export type DeleteResult = { status: 'deleted' } | ({ status: 'needs_confirmation' } & DeleteCheck)
+export type DeleteReview = DeleteCheck & { main: string; path: string; branch: string; head: string | null; changes: string | null }
+export type DeleteOptions = {
+  confirmed?: boolean
+  review?: DeleteReview
+  requireConfirmation?: boolean
+  deleteBranch?: boolean
+  /** Why: Git에 없는 편집기 초안 등도 실제 삭제 직전에 다시 확인한다. */
+  beforeDelete?(): void
+}
+export type DeleteResult =
+  | { status: 'deleted'; retainedBranch?: string }
+  | ({ status: 'needs_confirmation'; review: DeleteReview } & DeleteCheck)
 
 export interface WorktreeDeps {
   tauri: WorktreeHost
@@ -151,6 +166,7 @@ export interface WorktreeDeps {
   /** 경로 템플릿 {alias} 값(저장소 별칭) — 실행 중에 바뀔 수 있어 쓸 때마다 읽는다. undefined 면 repo */
   repoNickname?(owner: string, repo: string): string | undefined
   onLog?(e: SetupLogEvent): void
+  onReady?(issueId: string, entry: WorktreeEntry): void
   newRunId?(): string
 }
 
@@ -161,7 +177,7 @@ export interface WorktreeService {
   /** [다시 실행] — 수동 재실행 */
   rerunScript(t: IssueTarget): Promise<ScriptOutcome>
   inspect(t: IssueTarget): Promise<DeleteCheck>
-  deleteWorktree(t: IssueTarget, opts?: { confirmed?: boolean }): Promise<DeleteResult>
+  deleteWorktree(t: IssueTarget, opts?: DeleteOptions): Promise<DeleteResult>
   /** 이 저장소의 로컬 파일 보관 폴더 — worktree 가 있으면 그 메인 clone 기준(설정 변경과 무관) */
   localFilesDirFor(t: IssueTarget): Promise<string>
 }
@@ -331,17 +347,38 @@ const SKIPPED: ScriptOutcome = { status: 'skipped', exitCode: null }
 
 const cloneUrl = (owner: string, repo: string) => `https://github.com/${owner}/${repo}.git`
 
-/** `git worktree list --porcelain` → path 가 등록돼 있으면 브랜치명(분리 HEAD 는 ''), 아니면 undefined */
-function findRegistered(stdout: string, path: string, platform: Platform): string | undefined {
-  const target = normalizePath(path, platform)
-  for (const block of stdout.split(/\r?\n\r?\n/)) {
-    const lines = block.split(/\r?\n/)
-    const wt = lines.find((l) => l.startsWith('worktree '))?.slice('worktree '.length)
-    if (!wt || normalizePath(wt, platform) !== target) continue
-    const br = lines.find((l) => l.startsWith('branch '))?.slice('branch '.length) ?? ''
-    return br.replace(/^refs\/heads\//, '')
+type Registration = { path: string; branch: string; head: string; prunable: boolean }
+
+/** Why: -z는 한글·공백을 인용하지 않는다. 구형 호스트의 줄 단위 결과도 읽는다. */
+function registrations(stdout: string): Registration[] {
+  const nul = stdout.includes('\0')
+  const result: Registration[] = []
+  for (const block of stdout.split(nul ? '\0\0' : /\r?\n\r?\n/)) {
+    const lines = block.split(nul ? '\0' : /\r?\n/)
+    const field = (prefix: string) => lines.find((l) => l.startsWith(prefix))?.slice(prefix.length) ?? ''
+    const path = field('worktree ')
+    if (path)
+      result.push({
+        path,
+        branch: field('branch refs/heads/'),
+        head: field('HEAD '),
+        prunable: lines.some((l) => l === 'prunable' || l.startsWith('prunable ')),
+      })
   }
-  return undefined
+  return result
+}
+
+function findRegistered(stdout: string, path: string, platform: Platform): Registration | undefined {
+  const target = normalizePath(path, platform)
+  return registrations(stdout).find((wt) => normalizePath(wt.path, platform) === target)
+}
+
+function changedWorktree(message = '삭제할 작업 폴더나 변경 내용이 달라졌습니다. 상태를 확인하고 다시 시도하세요.') {
+  return new WorktreeError('worktree_changed', { message })
+}
+
+function sameReview(a: DeleteReview, b: DeleteReview): boolean {
+  return a.main === b.main && a.path === b.path && a.branch === b.branch && a.head === b.head && a.changes === b.changes && a.unpushed === b.unpushed
 }
 
 export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
@@ -352,10 +389,11 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
   const repoLocks = new Map<string, Promise<void>>()
   /** 이슈별 실행 중인 생성 후 스크립트 */
   const running = new Map<string, RunningScript>()
-  /** 이슈별 진행 중인 무시된 파일 복사 — 삭제가 끝나기를 기다린다(복사가 지운 폴더를 다시 만들지 않게) */
+  /** Why: 이슈별 진행 중인 보관 파일·무시된 파일 복사 — 삭제가 끝나기를 기다린다(복사가 지운 폴더를 다시 만들지 않게) */
   const copying = new Map<string, Promise<void>>()
   /** 삭제가 진행 중인 이슈 — 그 사이 끝난 복사 뒤에 스크립트를 시작하지 않는다 */
   const deleting = new Set<string>()
+  const checkingDeletion = new Set<string>()
   let seq = 0
   const newRunId = deps.newRunId ?? (() => globalThis.crypto?.randomUUID?.() ?? `run-${Date.now()}-${++seq}`)
 
@@ -517,10 +555,21 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
   ): Promise<ScriptOutcome> {
     if (script.trim() === '') return SKIPPED
     const runId = newRunId()
+    let unlisten: () => void
+    try {
+      unlisten = await tauri.onScriptLog((e) => {
+        if (e.runId === runId) log(issueId, 'script', 'log', e.line)
+      })
+    } catch (e) {
+      log(issueId, 'script', 'error', e instanceof Error ? e.message : String(e))
+      return { status: 'failed', exitCode: null }
+    }
+    // Why: 기본 브랜치 조회와 리스너 등록 중 삭제가 시작됐을 수 있다.
+    if (deleting.has(issueId) || deps.pathStore.get(issueId)?.path !== where.cwd) {
+      unlisten()
+      return SKIPPED
+    }
     log(issueId, 'script', 'start')
-    const unlisten = await tauri.onScriptLog((e) => {
-      if (e.runId === runId) log(issueId, 'script', 'log', e.line)
-    })
     const env: Record<string, string> = {
       MINMO_OWNER: t.owner,
       MINMO_REPO: t.repo,
@@ -531,9 +580,9 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       MINMO_MAIN_CLONE: where.main,
       MINMO_DEFAULT_BRANCH: where.defaultBranch,
     }
-    const done = tauri.scriptRun({ runId, cwd: where.cwd, script, env })
-    running.set(issueId, { runId, done })
     try {
+      const done = tauri.scriptRun({ runId, cwd: where.cwd, script, env })
+      running.set(issueId, { runId, done })
       const r = await done
       if (r.cancelled) {
         log(issueId, 'script', 'cancelled')
@@ -555,6 +604,22 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     }
   }
 
+  async function copyLocalFiles(p: Plan): Promise<void> {
+    const { issueId } = p
+    // Why: 보관해 둔 로컬 파일(.env 등)을 스크립트보다 먼저 넣는다 — 스크립트가 그 값을 쓸 수 있게
+    try {
+      const n = await tauri.copyTree(p.local, p.path)
+      if (n > 0) log(issueId, 'localfiles', 'ok', `로컬 파일 ${n}개 복사`)
+    } catch (e) {
+      log(issueId, 'localfiles', 'error', e instanceof Error ? e.message : String(e))
+    }
+
+    // Why: 보관 파일이 먼저다(덮어쓰지 않으므로 보관해 둔 .env 가 이긴다)
+    await copyIgnored(p).catch((e: unknown) => {
+      if (!(e instanceof WorktreeError)) log(issueId, 'ignored', 'error', e instanceof Error ? e.message : String(e))
+    })
+  }
+
   async function doOpen(t: IssueTarget): Promise<OpenIssueResult> {
     const p = await plan(t)
     const { issueId } = p
@@ -562,10 +627,12 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     // AC-06 / EC-24: 이미 만든 worktree 는 이동하지 않고 그대로 전환
     const existing = deps.pathStore.get(issueId)
     if (existing && (await tauri.pathExists(existing.path))) {
+      const live = await registration(existing.main ?? existing.path, existing.path)
+      if (!live?.branch || live.prunable) throw changedWorktree('등록된 작업 브랜치가 없습니다. 작업 폴더와 HEAD를 확인하세요.')
       return {
         issueId,
         path: existing.path,
-        branch: existing.branch,
+        branch: live.branch,
         created: false,
         pathChanged: normalizePath(existing.path, platform) !== normalizePath(p.path, platform),
         script: SKIPPED,
@@ -619,7 +686,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       log(issueId, 'prune', 'ok')
 
       if (await tauri.pathExists(p.path)) {
-        const list = await gitOrThrow(issueId, 'worktree', ['-C', p.main, 'worktree', 'list', '--porcelain'])
+        const list = await gitOrThrow(issueId, 'worktree', ['-C', p.main, 'worktree', 'list', '--porcelain', '-z'])
         const registered = findRegistered(list.stdout, p.path, platform)
         if (registered === undefined) {
           // EC-09: git 에 등록되지 않은 기존 경로 — 아무것도 지우지 않고 중단
@@ -629,8 +696,9 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
             message: `경로가 이미 있지만 git worktree 가 아닙니다: ${p.path}`,
           })
         }
-        const branch = registered || p.branch
-        deps.pathStore.set(issueId, { path: p.path, branch })
+        if (!registered.branch || registered.prunable) throw changedWorktree('분리된 HEAD입니다. 브랜치로 전환한 뒤 다시 여세요.')
+        const branch = registered.branch
+        deps.pathStore.set(issueId, { path: p.path, branch, main: p.main })
         return { created: false, branch }
       }
 
@@ -682,7 +750,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
         }
         log(issueId, 'sparse', 'ok')
       }
-      deps.pathStore.set(issueId, { path: p.path, branch: b })
+      deps.pathStore.set(issueId, { path: p.path, branch: b, main: p.main })
       return { created: true, branch: b }
     })
 
@@ -690,20 +758,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       return { issueId, path: p.path, branch: outcome.branch, created: false, pathChanged: false, script: SKIPPED }
     }
 
-    // 보관해 둔 로컬 파일(.env 등)을 스크립트보다 먼저 넣는다 — 스크립트가 그 값을 쓸 수 있게
-    try {
-      const n = await tauri.copyTree(p.local, p.path)
-      if (n > 0) log(issueId, 'localfiles', 'ok', `로컬 파일 ${n}개 복사`)
-    } catch (e) {
-      // 복사 실패로 이슈 열기를 막지는 않는다
-      log(issueId, 'localfiles', 'error', e instanceof Error ? e.message : String(e))
-    }
-
-    // 보관 파일이 먼저다(덮어쓰지 않으므로 보관해 둔 .env 가 이긴다)
-    const copy = copyIgnored(p).catch((e: unknown) => {
-      // gitOrThrow 는 이미 로그를 남겼다 — 복사 실패만 여기서 남긴다
-      if (!(e instanceof WorktreeError)) log(issueId, 'ignored', 'error', e instanceof Error ? e.message : String(e))
-    })
+    const copy = copyLocalFiles(p)
     copying.set(issueId, copy)
     try {
       await copy
@@ -714,6 +769,8 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     if (deleting.has(issueId) || deps.pathStore.get(issueId)?.path !== p.path) {
       return { issueId, path: p.path, branch: outcome.branch, created: true, pathChanged: false, script: SKIPPED }
     }
+
+    deps.onReady?.(issueId, { path: p.path, branch: outcome.branch, main: p.main })
 
     // A-14: 생성 후 스크립트는 worktree 를 새로 만들었을 때 1회만
     let script = SKIPPED
@@ -733,34 +790,68 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     return (await plan(t)).main
   }
 
+  async function inspectChanges(entry: WorktreeEntry): Promise<DeleteCheck & { changes: string | null }> {
+    const [st, unpushed] = await Promise.all([
+      tauri.gitRun(['-C', entry.path, 'status', '--porcelain', '--untracked-files=all']),
+      tryCountUnpushed(tauri.gitRun, entry.path),
+    ])
+    const changes = st.code === 0 ? st.stdout : null
+    const uncommitted = changes === null ? null : changes.split(/\r?\n/).filter(Boolean).length
+    return { uncommitted, unpushed, changes }
+  }
+
   async function inspect(t: IssueTarget): Promise<DeleteCheck> {
     const entry = deps.pathStore.get(worktreeId(t.owner, t.repo, t.key))
     if (!entry) throw new WorktreeError('not_found', { message: 'worktree 가 없습니다' })
-    // 읽기 전용 git 두 개 — 서로 독립이라 병렬
-    const [st, unpushed] = await Promise.all([
-      tauri.gitRun(['-C', entry.path, 'status', '--porcelain']),
-      tryCountUnpushed(tauri.gitRun, entry.path),
-    ])
-    // 실패를 0 으로 보면 경고 없이 --force 삭제로 이어진다 → null(불명)로 구분
-    const uncommitted = st.code === 0 ? st.stdout.split(/\r?\n/).filter((l) => l.trim() !== '').length : null
+    const { uncommitted, unpushed } = await inspectChanges(entry)
     return { uncommitted, unpushed }
   }
 
-  /** path 가 main 의 worktree 로 등록돼 있는가 — 목록을 읽지 못하면 null(불명) */
-  async function registeredIn(main: string, path: string): Promise<boolean | null> {
-    const list = await tauri.gitRun(['-C', main, 'worktree', 'list', '--porcelain'])
-    return list.code === 0 ? findRegistered(list.stdout, path, platform) !== undefined : null
+  async function registration(main: string, path: string) {
+    const list = await tauri.gitRun(['-C', main, 'worktree', 'list', '--porcelain', '-z'])
+    if (list.code !== 0)
+      throw new WorktreeError('git_failed', { message: list.stderr.trim() || 'worktree 등록 정보를 확인하지 못했습니다' })
+    return findRegistered(list.stdout, path, platform)
   }
 
-  /**
-   * 등록이 풀린 path 가 지워도 되는 남은 worktree 폴더인가.
-   * 이번 remove 직전까지 등록돼 있었다면 git 이 방금 등록을 푼 우리 worktree 다.
-   * 그 밖(이전 삭제가 남긴 폴더·등록 여부 불명)은 그 사이 다른 저장소가 생겼을 수 있어,
-   * 저장소 흔적이 없다고 확인될 때만 지운다 — 확인하지 못하면 지우지 않는다.
-   * 저장소가 아닌 폴더는 inspect 가 개수 불명이 되어 사용자가 삭제 확인을 거친 뒤에만 여기 온다.
-   */
-  async function isAbandoned(path: string, wasRegistered: boolean | null): Promise<boolean> {
-    if (wasRegistered === true) return true
+  async function reviewDeletion(main: string, entry: WorktreeEntry): Promise<DeleteReview> {
+    if (normalizePath(main, platform) === normalizePath(entry.path, platform)) throw changedWorktree('기준 저장소는 삭제할 수 없습니다.')
+    const [wt, check] = await Promise.all([registration(main, entry.path), inspectChanges(entry)])
+    if (wt) {
+      if (wt.prunable || /^0+$/.test(wt.head) || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(wt.head)) {
+        throw changedWorktree('작업 폴더의 Git 등록 정보를 확인할 수 없어 삭제를 중단했습니다.')
+      }
+      if (!wt.branch || wt.branch !== entry.branch) {
+        throw changedWorktree(
+          `현재 브랜치(${wt.branch || '분리된 HEAD'})와 저장된 브랜치(${entry.branch})를 확인하세요. 원래 브랜치로 전환한 뒤 다시 시도하세요.`,
+        )
+      }
+      // Why: 등록 정보만 남은 경로를 다른 저장소가 쓰고 있을 수 있다. 작업 폴더 쪽에서도 같은 등록과 HEAD를 확인한다.
+      const r = await tauri.gitRun(['-C', entry.path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', 'HEAD'])
+      const [top = '', common = '', head] = r.stdout.split(/\r?\n/)
+      if (
+        r.code !== 0 ||
+        head !== wt.head ||
+        normalizePath(top, platform) !== normalizePath(entry.path, platform) ||
+        normalizePath(common, platform) !== normalizePath(`${main}/.git`, platform)
+      ) {
+        throw changedWorktree('등록된 저장소와 작업 폴더의 Git 정보가 일치하지 않아 삭제를 중단했습니다.')
+      }
+    }
+    return { ...check, main, path: entry.path, branch: entry.branch, head: wt?.head ?? null }
+  }
+
+  /** Why: 다른 worktree가 브랜치를 가져갔거나 검사한 뒤 새 커밋이 생기면 브랜치를 남긴다. */
+  async function removeReviewedBranch(review: DeleteReview): Promise<boolean> {
+    if (!review.head) return false
+    const list = await tauri.gitRun(['-C', review.main, 'worktree', 'list', '--porcelain', '-z'])
+    if (list.code !== 0 || registrations(list.stdout).some((wt) => wt.branch === review.branch)) return false
+    const del = await tauri.gitRun(['-C', review.main, 'update-ref', '--no-deref', '-d', `refs/heads/${review.branch}`, review.head])
+    return del.code === 0
+  }
+
+  /** Why: 이전 삭제가 남긴 폴더인지 확인한다. 다른 저장소이거나 판별할 수 없으면 지우지 않는다. */
+  async function isAbandoned(path: string): Promise<boolean> {
     const sep = platform === 'win32' ? '\\' : '/'
     // git 이 읽지 못하는(깨진·다른 소유자) 저장소도 남기도록 .git 이 있으면 지우지 않는다
     if (await tauri.pathExists(`${path.replace(/[\\/]+$/, '')}${sep}.git`)) return false
@@ -813,43 +904,65 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       const entry = deps.pathStore.get(issueId)
       if (!entry) throw new WorktreeError('not_found', { message: 'worktree 가 없습니다' })
 
-      if (!opts?.confirmed) {
-        const check = await inspect(t)
-        if (needsConfirmation(check)) return { status: 'needs_confirmation', ...check }
-      }
-
-      // 해당 경로를 cwd 로 쓰는 스크립트·PTY 를 먼저 종료 (Windows 파일 잠금 방지)
-      const r = running.get(issueId)
-      if (r) {
-        await tauri.scriptCancel(r.runId)
-        await r.done.catch(() => undefined)
-      }
-      await tauri.ptyKillByCwd(entry.path)
-      deleting.add(issueId)
+      if (checkingDeletion.has(issueId)) throw changedWorktree('이미 삭제하고 있는 작업 폴더입니다.')
+      checkingDeletion.add(issueId)
       try {
-        // 복사는 중간에 멈출 수 없다 — 끝난 뒤에 지워야 지운 폴더가 다시 생기지 않는다
+        const main = entry.main ?? (await mainCloneFor(t, entry.path))
+        const review = await reviewDeletion(main, entry)
+        const { uncommitted, unpushed } = review
+        if (opts?.review && !sameReview(opts.review, review)) throw changedWorktree()
+        if (!opts?.confirmed && (opts?.requireConfirmation || !review.head || needsConfirmation(review))) {
+          return { status: 'needs_confirmation', uncommitted, unpushed, review }
+        }
+        function checkCurrent() {
+          const current = deps.pathStore.get(issueId)
+          if (current?.path !== review.path || current.branch !== review.branch || current.main !== entry?.main) throw changedWorktree()
+          opts?.beforeDelete?.()
+        }
+        checkCurrent()
+        if (!review.head && !(await isAbandoned(entry.path))) {
+          throw new WorktreeError('git_failed', { message: '등록된 작업 폴더인지 확인할 수 없어 삭제를 중단했습니다.' })
+        }
+        deleting.add(issueId)
+        const r = running.get(issueId)
+        if (r) {
+          await tauri.scriptCancel(r.runId)
+          await r.done.catch(() => undefined)
+        }
+        await tauri.ptyKillByCwd(entry.path)
         await copying.get(issueId)
 
-        await withRepoLock(t.owner, t.repo, async () => {
-          const main = await mainCloneFor(t, entry.path)
-          const wasRegistered = await registeredIn(main, entry.path)
-          const rm = await tauri.gitRun(['-C', main, 'worktree', 'remove', '--force', entry.path])
+        const removedBranch = await withRepoLock(t.owner, t.repo, async () => {
+          const latest = await reviewDeletion(main, entry)
+          if (!sameReview(review, latest)) throw changedWorktree()
+          checkCurrent()
+          if (!review.head) {
+            // Why: 이전 삭제가 남긴 폴더의 정리만 승인되었다. 브랜치의 정체를 확인할 수 없으므로 보존한다.
+            if (!(await isAbandoned(entry.path))) throw changedWorktree()
+            checkCurrent()
+            await tauri.removeDir(entry.path)
+            return false
+          }
+          // Why: 깨끗한 폴더에는 Git 자체의 미커밋 검사도 유지한다.
+          const force = opts?.confirmed && uncommitted !== null && uncommitted > 0 ? ['--force'] : []
+          const rm = await tauri.gitRun(['-C', main, 'worktree', 'remove', ...force, entry.path])
           if (rm.code !== 0) {
-            // Windows 의 git 은 node_modules 의 npm workspace junction 을 못 지우면 등록만 해제하고 폴더를 남긴다.
-            // 그 뒤 remove 는 늘 "is not a working tree" 로 실패한다 → 등록이 풀린 우리 폴더임이 확인되면 직접 지운다
-            await tauri.gitRun(['-C', main, 'worktree', 'prune'])
-            if ((await registeredIn(main, entry.path)) !== false || !(await isAbandoned(entry.path, wasRegistered))) {
+            // Why: Windows의 Git이 junction을 지우지 못하고 등록만 해제한 경우에만 잔여 폴더를 정리한다.
+            if ((await registration(main, entry.path)) || (await tauri.pathExists(`${entry.path}/.git`))) {
               throw new WorktreeError('git_failed', { message: rm.stderr.trim() || 'git worktree remove 실패', stderr: rm.stderr })
             }
+            checkCurrent()
             await tauri.removeDir(entry.path)
           }
-          // 로컬 브랜치 삭제 실패(다른 worktree 가 사용 중 등)는 삭제 자체를 막지 않는다
-          await tauri.gitRun(['-C', main, 'branch', '-D', entry.branch])
+          if (opts?.deleteBranch === false) return false
+          return removeReviewedBranch(review).catch(() => false)
         })
-        deps.pathStore.delete(issueId)
-        return { status: 'deleted' }
+        const current = deps.pathStore.get(issueId)
+        if (current?.path === entry.path && current.branch === entry.branch) deps.pathStore.delete(issueId)
+        return removedBranch || opts?.deleteBranch === false ? { status: 'deleted' } : { status: 'deleted', retainedBranch: entry.branch }
       } finally {
         deleting.delete(issueId)
+        checkingDeletion.delete(issueId)
       }
     },
   }

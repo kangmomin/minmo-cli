@@ -149,6 +149,7 @@ type RequestOpts = {
   token?: string
   /** 설정 요청 — PC 식별자가 있으면 헤더로 붙인다 */
   pc?: boolean
+  timeoutMs?: number
 }
 
 export function createApiClient(opts: ApiClientOptions): ApiClient {
@@ -164,6 +165,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     const pcId = r.pc ? opts.getPcId?.() : null
     if (pcId) headers['X-Minmo-Pc'] = pcId
     const init: RequestInit = { method: r.method ?? 'GET', headers }
+    if (r.timeoutMs) init.signal = AbortSignal.timeout(r.timeoutMs)
     if (r.body !== undefined) {
       headers['Content-Type'] = 'application/json; charset=utf-8'
       init.body = JSON.stringify(r.body)
@@ -186,10 +188,10 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     `/projects/${seg(owner)}/${seg(repo)}/issues/${seg(key)}/notes`
 
   return {
-    healthz: () => request<Health>('/healthz', { auth: false }),
+    healthz: () => request<Health>('/healthz', { auth: false, timeoutMs: 5000 }),
     startDeviceLogin: () => request<DeviceLoginStart>('/auth/github/device/start', { method: 'POST', auth: false }),
     pollDeviceLogin: (deviceId) => request<DeviceLoginPoll>('/auth/github/device/poll', { method: 'POST', auth: false, body: { deviceId } }),
-    me: (o) => request<Me>('/me', { token: o?.token }),
+    me: (o) => request<Me>('/me', { token: o?.token, timeoutMs: 15_000 }),
     getGithubToken: (o) => request<GithubToken>('/me/github-token', { token: o?.token }),
     logout: async (o) => {
       const res = await send('/auth/session', { method: 'DELETE', token: o?.token })
@@ -208,8 +210,8 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       if (input.baseUpdatedAt !== undefined) body.baseUpdatedAt = input.baseUpdatedAt
       return request<Notes>(notesPath(owner, repo, key), { method: 'PUT', body })
     },
-    syncExport: () => request<SyncDoc>('/me/sync'),
-    syncImport: (doc) => request<SyncResult>('/me/sync', { method: 'PUT', body: doc }),
+    syncExport: () => request<SyncDoc>('/me/sync', { timeoutMs: 30_000 }),
+    syncImport: (doc) => request<SyncResult>('/me/sync', { method: 'PUT', body: doc, timeoutMs: 30_000 }),
     getVisibleRepos: () => request<VisibleRepos>('/me/visible-repos'),
     putVisibleRepos: (input) => {
       const body: VisibleReposInput = { repos: input.repos }
