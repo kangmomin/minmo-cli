@@ -210,12 +210,8 @@ export function Workspace() {
         <Button variant="ghost" size="icon-sm" className="md:hidden" aria-label={showTree ? '작업 화면 보기' : answer ? '세션 목록 보기' : '이슈 목록 보기'} aria-pressed={showTree} onClick={() => setShowTree((v) => !v)}>
           <ListTreeIcon />
         </Button>
-        {!compact && (
-          <>
-            <span className="font-semibold">minmo</span>
-            <AppVersion />
-          </>
-        )}
+        <h1 className={compact ? 'sr-only' : 'font-semibold'} aria-label={answer ? 'minmo 답변 모드' : 'minmo 작업 공간'}>minmo</h1>
+        {!compact && <AppVersion />}
         {headerInBar ? (
           <div ref={barSlot} className="flex min-w-0 flex-1" />
         ) : (

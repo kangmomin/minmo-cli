@@ -154,7 +154,12 @@ describe('Ghostty 화면 토큰(index.css)', () => {
   })
 
   it('글자·배경 대비가 WCAG AA(4.5:1) 이상이다', () => {
+    const dark = /\.dark\s*\{([^}]*)\}/.exec(css)?.[1] ?? ''
+    const destructiveText = token('destructive-foreground') ?? /--destructive-foreground:\s*([^;]+);/.exec(dark)?.[1]
+    expect(destructiveText).toBeDefined()
     const pairs: [string, string, string][] = [
+      ['삭제 버튼', destructiveText!, GHOSTTY_UI.error],
+      ['오류 메시지', GHOSTTY_UI.error, GHOSTTY_UI.raised],
       ['본문', GHOSTTY.foreground, GHOSTTY.background],
       ['면 위 본문', GHOSTTY.foreground, GHOSTTY_UI.raised],
       ['보조 글자', GHOSTTY_UI.mutedForeground, GHOSTTY.background],

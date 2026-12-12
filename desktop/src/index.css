@@ -25,7 +25,8 @@
   --muted-foreground: oklch(0.556 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
   --warning: oklch(0.828 0.189 84.429);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
@@ -50,6 +51,7 @@
   --accent: oklch(0.205 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: #171717;
   --warning: oklch(0.828 0.189 84.429);
   --border: oklch(1 0 0 / 14%);
   --input: oklch(1 0 0 / 18%);
@@ -76,7 +78,7 @@
   --accent: #363c47;
   --accent-foreground: #ffffff;
   /* 팔레트 빨강(#cc6666)은 배경 위 글자로 대비가 부족해 조금 밝힌 값을 쓴다 */
-  --destructive: #e27878;
+  --destructive: #ff9b9b;
   --warning: #f0c674;
   --border: rgb(255 255 255 / 14%);
   --input: rgb(255 255 255 / 18%);
@@ -103,6 +105,7 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
