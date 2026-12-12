@@ -134,6 +134,23 @@ test('편집기 로드에 실패해도 일반 텍스트로 편집하고 단축�
   await expect(editor).toHaveValue('일반 텍스트 저장')
 })
 
+test('이슈를 보기 전에는 마크다운을 내려받지 않고, 연결이 끊기면 받은 원문을 안전하게 보여 준다', async ({ page }) => {
+  let requests = 0
+  await page.route('**/features/issue/IssueMarkdown.tsx*', (route) => {
+    requests++
+    return requests === 1 ? route.abort('failed') : route.continue()
+  })
+  await openIssue(page)
+  expect(requests).toBe(0)
+  await page.getByRole('tab', { name: '이슈', exact: true }).click()
+  const body = page.getByRole('region', { name: '이슈 본문' })
+  await expect(body.getByRole('alert')).toContainText('본문 서식')
+  await body.getByText('원문 보기').click()
+  await expect(body.locator('pre')).toHaveText('로그인 화면을 만든다')
+  await body.getByRole('button', { name: '다시 시도' }).click()
+  await expect(body.locator('.markdown')).toHaveText('로그인 화면을 만든다')
+})
+
 test('긴 브랜치와 REST 상태가 좁은 화면에서도 다른 정보와 겹치지 않는다', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 })
   const suffix = 'organization-settings-and-automatic-repository-refresh-after-login'.repeat(2)

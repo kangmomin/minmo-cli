@@ -1,11 +1,8 @@
 // Why: 이슈 탭(#116)은 GitHub 이슈 본문을 마크다운으로 렌더해 읽기 전용으로만 보인다
 import { useQuery } from '@tanstack/react-query'
-import { Children, createContext, isValidElement, memo, useContext, useRef, useState } from 'react'
+import { Children, createContext, isValidElement, useContext, useEffect, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
-import Markdown from 'react-markdown'
 import type { Components, ExtraProps } from 'react-markdown'
-import remarkBreaks from 'remark-breaks'
-import remarkGfm from 'remark-gfm'
 
 import type { IssueTarget } from '@minmo/core'
 
@@ -48,7 +45,18 @@ function GitHubIssueBody({ owner, repo, number, focusContent }: { owner: string;
     retryOnMount: false,
   })
   const [openFailed, setOpenFailed] = useState<string | null>(null)
-  const loading = issue.data === undefined && (!issue.isError || issue.isFetching)
+  // Why: 이슈 탭을 열 때만 마크다운 모듈을 본문과 함께 요청해 원격 첫 화면의 전송량을 줄인다.
+  const [renderer, setRenderer] = useState<typeof import('./IssueMarkdown') | 'failed' | null>(null)
+  useEffect(() => {
+    if (renderer !== null) return
+    let cancelled = false
+    void import('./IssueMarkdown').then(
+      (module) => { if (!cancelled) setRenderer(module) },
+      () => { if (!cancelled) setRenderer('failed') },
+    )
+    return () => { cancelled = true }
+  }, [renderer])
+  const loading = issue.data === undefined ? !issue.isError || issue.isFetching : !isBlank(issue.data.body) && !renderer
   return (
     <>
       {/* Why: live region 은 미리 접근성 트리에 있어야 바뀐 글자를 읽는다 — 영역은 항상 두고(숨기지 않음, 비면 높이 0) 글자만 바꾼다 */}
@@ -84,25 +92,28 @@ function GitHubIssueBody({ owner, repo, number, focusContent }: { owner: string;
         )
       ) : isBlank(issue.data.body) ? (
         <p className="text-sm text-muted-foreground">본문이 없습니다.</p>
-      ) : (
+      ) : renderer === 'failed' ? (
+        <div className="grid min-w-0 justify-items-start gap-3">
+          <p role="alert" className="text-sm text-destructive">본문 서식을 불러오지 못했습니다.</p>
+          <Button size="sm" variant="outline" onClick={() => {
+            focusContent()
+            setRenderer(null)
+          }}>
+            다시 시도
+          </Button>
+          <details className="w-full text-sm">
+            <summary className="cursor-pointer">원문 보기</summary>
+            <pre className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{issue.data.body}</pre>
+          </details>
+        </div>
+      ) : renderer && (
         <OpenFailureContext.Provider value={setOpenFailed}>
-          <MarkdownBody body={issue.data.body} />
+          <renderer.IssueMarkdown body={issue.data.body} components={COMPONENTS} />
         </OpenFailureContext.Provider>
       )}
     </>
   )
 }
-
-// Why: 다시 조회하는 동안(isFetching) 본문이 같으면 마크다운을 다시 파싱하지 않는다
-const MarkdownBody = memo(function MarkdownBody({ body }: { body: string }) {
-  return (
-    <div className="markdown">
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS} skipHtml>
-        {body}
-      </Markdown>
-    </div>
-  )
-})
 
 // Why: 이슈 템플릿의 HTML 주석은 skipHtml 로 숨으므로, 주석만 남은 본문도 빈 본문으로 본다
 const isBlank = (body: string) => body.replace(/<!--[\s\S]*?-->/g, '').trim() === ''
@@ -162,5 +173,4 @@ function MarkdownTable({ node, children }: { node?: HastNode; children?: ReactNo
   )
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
 const COMPONENTS: Components = { a: MarkdownLink, img: MarkdownImage, li: MarkdownListItem, table: MarkdownTable }
