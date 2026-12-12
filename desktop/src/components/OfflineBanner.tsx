@@ -43,9 +43,23 @@ export function OfflineBanner() {
 
   useEffect(() => {
     if (status !== 'offline') return
-    const timer = setInterval(() => void check(), HEALTHZ_POLL_MS)
-    return () => clearInterval(timer)
-  }, [status, check])
+    const retry = () => void check()
+    const visible = () => {
+      if (document.visibilityState === 'visible') retry()
+    }
+    const timer = setInterval(retry, HEALTHZ_POLL_MS)
+    const unresync = tauri.onRemoteResync?.(retry)
+    window.addEventListener('online', retry)
+    window.addEventListener('pageshow', retry)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      clearInterval(timer)
+      unresync?.()
+      window.removeEventListener('online', retry)
+      window.removeEventListener('pageshow', retry)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [status, check, tauri])
 
   // 내장 서버가 다시 실행되면 폴링을 기다리지 않고 재연결한다
   useEffect(() => {

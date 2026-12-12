@@ -187,7 +187,7 @@ function mergeHostsOnce(mine: SharedHosts, theirs: SharedHosts): SharedHosts {
 }
 
 /** 앱이 뜬 뒤 한 번 묶는다. 푸는 함수를 돌려준다 */
-export function bindSharedStores(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 'onSharedChanged'>): () => void {
+export function bindSharedStores(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 'onSharedChanged' | 'onRemoteResync'>): () => void {
   const stops = [
     bindShared<SharedRepos>(tauri, {
       key: 'repos',

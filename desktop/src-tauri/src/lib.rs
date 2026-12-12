@@ -88,6 +88,7 @@ pub fn run() {
             pty::pty_processes,
             pty::pty_processes_batch,
             pty_reconnect::pty_reconnect,
+            pty_reconnect::pty_network_restored,
             agents::claude_subagents,
             agents::claude_last_reply,
             jev::jev_decide,

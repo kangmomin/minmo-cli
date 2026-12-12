@@ -127,9 +127,14 @@ impl Link {
 #[derive(Debug)]
 pub(crate) enum Ev {
     /// 그 세대의 출력이 끝났다(ssh 종료)
-    Eof { gen: u64 },
+    Eof {
+        gen: u64,
+    },
     /// [지금 재접속]·[재접속]
     Kick,
+    Online {
+        seq: u64,
+    },
 }
 
 /// on_exit 의 판정

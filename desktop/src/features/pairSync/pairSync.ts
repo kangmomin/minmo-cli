@@ -136,7 +136,11 @@ export function usePairSync(tauri: TauriApi, deps: Omit<PairRunDeps, 'tauri'>) {
     const run = () => void runPairSync({ ...deps, tauri })
     run()
     const t = setInterval(run, PAIR_SYNC_INTERVAL_MS)
-    return () => clearInterval(t)
+    window.addEventListener('online', run)
+    return () => {
+      clearInterval(t)
+      window.removeEventListener('online', run)
+    }
     // deps 는 앱이 떠 있는 동안 같은 것을 넘긴다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tauri, pairId])

@@ -1,6 +1,7 @@
 // 원격 화면용 TauriApi — 다른 PC·휴대폰의 브라우저가 호스트(minmo 데스크톱 앱, src-tauri/src/remote.rs)에 붙어
 // 같은 화면을 쓴다. 호출은 WebSocket 으로 호스트에 보내고, 터미널 출력 같은 이벤트도 그 연결로 받는다.
-import type { NotifyTarget, TauriApi, Unlisten } from './tauri'
+import type { RemoteConnection } from './remoteConnection'
+import type { NotifyTarget, TauriApi } from './tauri'
 import { KEYCHAIN_KEYS, TAURI_EVENTS } from './tauri'
 
 /** GitHub 토큰 자리에 넣어 보내는 표식 — 호스트가 실제 토큰으로 바꾼다(토큰은 호스트 밖으로 나오지 않는다). remote.rs 와 같아야 한다 */
@@ -10,7 +11,8 @@ export const SESSION_PLACEHOLDER = 'host-session'
 export const DEVICE_HEADER = 'x-minmo-device'
 const TOKEN_STORAGE = 'minmo-device-token'
 
-export type RemoteLink = 'connecting' | 'open' | 'closed' | 'rejected'
+export { RemoteConnection } from './remoteConnection'
+export type { RemoteLink } from './remoteConnection'
 
 export function storedDeviceToken(): string | null {
   try {
@@ -41,7 +43,7 @@ export class PairError extends Error {
 
 /** 호스트 화면에 띄운 6자리 코드로 이 기기를 등록하고 기기 토큰을 받는다 */
 export async function pairDevice(origin: string, code: string, name: string, fetchImpl: typeof fetch = fetch): Promise<string> {
-  const res = await fetchImpl(`${origin}/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, name }) })
+  const res = await fetchImpl(`${origin}/pair`, { method: 'POST', signal: AbortSignal.timeout(12_000), headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, name }) })
   if (res.ok) return ((await res.json()) as { token: string }).token
   const text = await res.text()
   if (text === 'pair_not_open' || text === 'not_enabled') throw new PairError(text)
@@ -52,108 +54,6 @@ export async function pairDevice(origin: string, code: string, name: string, fet
     if (e instanceof PairError) throw e
   }
   throw new PairError('failed')
-}
-
-type Pending = { resolve(v: unknown): void; reject(e: Error): void }
-type WsLike = Pick<WebSocket, 'send' | 'close'> & { onopen: unknown; onmessage: unknown; onclose: unknown; onerror: unknown }
-
-/** 호스트와의 연결 하나. 끊기면 기다리던 호출은 모두 실패하고, 다시 붙는 것은 쓰는 쪽(RemoteGate)이 정한다 */
-export class RemoteConnection {
-  private ws: WsLike | null = null
-  private seq = 0
-  private pending = new Map<number, Pending>()
-  private listeners = new Map<string, Set<(payload: unknown) => void>>()
-  private links = new Set<(s: RemoteLink) => void>()
-  link: RemoteLink = 'closed'
-
-  constructor(
-    private url: string,
-    private token: string,
-    private create: (url: string) => WsLike = (u) => new WebSocket(u) as unknown as WsLike,
-  ) {}
-
-  onLink(cb: (s: RemoteLink) => void): Unlisten {
-    this.links.add(cb)
-    return () => this.links.delete(cb)
-  }
-
-  private setLink(s: RemoteLink) {
-    this.link = s
-    for (const cb of this.links) cb(s)
-  }
-
-  /** 붙고 기기 확인까지 끝나면 resolve. 토큰이 거절되면 'rejected' 로 reject */
-  connect(): Promise<void> {
-    this.setLink('connecting')
-    return new Promise((resolve, reject) => {
-      let settled = false
-      const ws = this.create(this.url)
-      this.ws = ws
-      ws.onopen = () => ws.send(JSON.stringify({ auth: this.token }))
-      ws.onmessage = (e: { data: unknown }) => {
-        let msg: Record<string, unknown>
-        try {
-          msg = JSON.parse(String(e.data)) as Record<string, unknown>
-        } catch {
-          return
-        }
-        if ('auth' in msg) {
-          settled = true
-          if (msg.auth === true) {
-            this.setLink('open')
-            resolve()
-          } else {
-            this.setLink('rejected')
-            ws.close()
-            reject(new Error('rejected'))
-          }
-          return
-        }
-        if (typeof msg.event === 'string') {
-          for (const cb of this.listeners.get(msg.event) ?? []) cb(msg.payload)
-          return
-        }
-        const p = typeof msg.id === 'number' ? this.pending.get(msg.id) : undefined
-        if (!p) return
-        this.pending.delete(msg.id as number)
-        if (msg.ok === true) p.resolve(msg.value)
-        else p.reject(new Error(typeof msg.error === 'string' ? msg.error : '호출에 실패했습니다'))
-      }
-      ws.onclose = () => {
-        if (this.ws !== ws) return
-        this.ws = null
-        for (const p of this.pending.values()) p.reject(new Error('호스트와의 연결이 끊겼습니다'))
-        this.pending.clear()
-        if (this.link !== 'rejected') this.setLink('closed')
-        if (!settled) reject(new Error('closed'))
-      }
-      ws.onerror = () => undefined
-    })
-  }
-
-  close() {
-    const ws = this.ws
-    this.ws = null
-    ws?.close()
-  }
-
-  call<T>(method: string, args: unknown[]): Promise<T> {
-    const ws = this.ws
-    if (!ws || this.link !== 'open') return Promise.reject(new Error('호스트와 연결되어 있지 않습니다'))
-    const id = ++this.seq
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject })
-      ws.send(JSON.stringify({ id, method, args }))
-    })
-  }
-
-  on<T>(event: string, cb: (payload: T) => void): Unlisten {
-    const set = this.listeners.get(event) ?? new Set()
-    this.listeners.set(event, set)
-    const fn = cb as (payload: unknown) => void
-    set.add(fn)
-    return () => set.delete(fn)
-  }
 }
 
 /** on* 메서드 → 호스트가 전달하는 이벤트 이름. 여기에 없는 on* 은 원격 화면에서 일어나지 않는 일이다(창 닫기 등) */
@@ -179,6 +79,8 @@ export function createRemoteTauri(conn: RemoteConnection): TauriApi {
   const notifyClicks = new Set<(target: NotifyTarget) => void>()
   const local: Partial<TauriApi> = {
     runtime: 'remote',
+    ptyNetworkRestored: hostOnly('호스트 네트워크 복구'),
+    onRemoteResync: (cb) => conn.onResync(cb),
     // 세션·GitHub 토큰은 호스트가 갖는다 — 이 기기는 자리 표시만 쓴다
     keychainGet: async (key) => (key === KEYCHAIN_KEYS.session ? SESSION_PLACEHOLDER : key === KEYCHAIN_KEYS.githubToken ? TOKEN_SENTINEL : null),
     keychainSet: async () => undefined,

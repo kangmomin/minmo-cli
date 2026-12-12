@@ -5,7 +5,7 @@ import { create } from 'zustand'
 
 import type { Peer, TauriApi } from '../../lib/tauri'
 import { TAURI_EVENTS } from '../../lib/tauri'
-import { RemoteConnection } from '../../lib/tauri.remote'
+import { RemoteConnection, maintainConnection } from '../../lib/remoteConnection'
 import { ownsAppTasks } from '../../lib/windowScope'
 import { usePeersStore } from '../../store/peers'
 import { useUiStore } from '../../store/ui'
@@ -14,7 +14,6 @@ import type { AgentStatus } from '../agents/agentStore'
 import type { AgentRow } from '../agents/overview'
 
 const STATUSES: readonly AgentStatus[] = ['working', 'attention', 'done', 'idle']
-const RETRY_MS = 10_000
 /** 현황이 바뀐 뒤 이만큼 모아서 올린다 */
 export const PUBLISH_DELAY_MS = 400
 /** 다른 PC 한 곳에서 받는 줄 수·글자 수의 상한 — 다른 PC 가 보낸 값을 그대로 믿지 않는다 */
@@ -108,79 +107,92 @@ export function newlyUrgent(prev: AgentRow[], next: AgentRow[]): AgentRow[] {
 
 const wsUrl = (url: string) => `${url.replace(/^http/, 'ws')}/ws`
 // 모듈에 한 번만 둔다 — 인자의 기본값으로 매번 새 함수를 만들면 렌더할 때마다 연결을 끊고 다시 붙는다
-const defaultConnect = (url: string, token: string) => new RemoteConnection(wsUrl(url), token)
+const defaultConnect = (url: string, token: string) => new RemoteConnection(wsUrl(url), token, undefined, 'agents')
 
-/** 이 PC 의 창에서만: 등록한 PC 마다 붙어 현황을 받는다. 끊기면 다시 붙는다 */
-export function usePeerAgents(tauri: TauriApi, connect: (url: string, token: string) => RemoteConnection = defaultConnect) {
-  const peers = usePeersStore((s) => s.peers)
-  // 목록은 앱이 뜰 때 한 번 읽는다(등록·삭제는 설정 화면이 store 를 갱신한다)
+function watchPeer(tauri: TauriApi, peer: Peer, conn: RemoteConnection) {
+  const notified: number[] = []
+  let version = 0
+  const current = () => connections.get(peer.id) === conn
+  const snapshot = () => {
+    const requested = ++version
+    void conn.call('agentsSnapshot', []).then((rows) => {
+      // Why: 조회하는 사이 도착한 실시간 변경을 늦게 온 목록으로 덮어쓰지 않는다.
+      if (current() && version === requested) usePeerAgentsStore.getState().setRows(peer.id, parsePeerRows(rows, peer))
+    }).catch(() => undefined)
+  }
+  const unsubscribe = conn.on(TAURI_EVENTS.agentsChanged, (raw) => {
+    if (!current()) return
+    version++
+    const s = usePeerAgentsStore.getState()
+    const next = parsePeerRows(raw, peer)
+    const urgent = newlyUrgent(s.rows[peer.id] ?? [], next)
+    s.setRows(peer.id, next)
+    if (!useUiStore.getState().agentNotify) return
+    for (const r of urgent) {
+      if (!allowNotify(notified, Date.now())) break
+      void tauri.notify(`${peer.name}: ${r.agentLabel} — ${STATUS_LABEL[r.status]}`, [r.repo, r.issue].filter(Boolean).join(' '), { kind: 'peer', peerId: peer.id, paneId: r.paneId, target: r.target }).catch(() => undefined)
+    }
+  })
+  const offline = () => {
+    version++
+    if (!current()) return
+    connections.delete(peer.id)
+    usePeerAgentsStore.getState().setOnline(peer.id, false)
+  }
+  const unresync = conn.onResync(snapshot)
+  const control = maintainConnection(conn, {
+    opened() {
+      connections.set(peer.id, conn)
+      usePeerAgentsStore.getState().setOnline(peer.id, true)
+      snapshot()
+    },
+    lost: offline,
+    rejected: offline,
+  }, 30_000)
+  return () => {
+    offline()
+    unsubscribe()
+    unresync()
+    control.stop()
+  }
+}
+
+export function usePeerAgents(tauri: TauriApi, connect: typeof defaultConnect = defaultConnect) {
   useEffect(() => {
     if (tauri.runtime !== 'native') return
-    void tauri
-      .peersList()
-      .then((list) => usePeersStore.getState().setPeers(list))
-      .catch(() => undefined)
+    let disposed = false
+    const original = usePeersStore.getState().peers
+    void tauri.peersList().then((list) => {
+      const store = usePeersStore.getState()
+      if (!disposed && store.peers === original) store.setPeers(list)
+    }).catch(() => undefined)
+    return () => { disposed = true }
   }, [tauri])
 
-  // 주소·토큰이 같으면 다시 붙지 않는다
-  const sig = peers.map((p) => `${p.id}|${p.url}|${p.token ?? ''}|${p.name}`).join('\n')
   useEffect(() => {
     if (tauri.runtime === 'remote') return
-    const store = usePeerAgentsStore.getState()
-    const list = usePeersStore.getState().peers
-    store.forget(list.map((p) => p.id))
-    const stops = list.map((peer) => {
-      if (!peer.token) return () => {}
-      let stopped = false
-      let conn: RemoteConnection | null = null
-      let timer: ReturnType<typeof setTimeout> | undefined
-      const notified: number[] = []
-      const apply = (raw: unknown) => {
-        const s = usePeerAgentsStore.getState()
-        const next = parsePeerRows(raw, peer)
-        const urgent = newlyUrgent(s.rows[peer.id] ?? [], next)
-        s.setRows(peer.id, next)
-        if (!useUiStore.getState().agentNotify) return
-        for (const r of urgent) {
-          if (!allowNotify(notified, Date.now())) break
-          void tauri.notify(`${peer.name}: ${r.agentLabel} — ${STATUS_LABEL[r.status]}`, [r.repo, r.issue].filter(Boolean).join(' '), { kind: 'peer', peerId: peer.id, paneId: r.paneId, target: r.target }).catch(() => undefined)
-        }
+    const active = new Map<string, { peer: Peer; stop(): void }>()
+    const sync = ({ peers }: { peers: Peer[] }) => {
+      // Why: PC 하나를 등록해도 다른 PC의 터미널 현황과 동기화는 중단하지 않는다.
+      for (const [id, { peer, stop }] of active) {
+        const next = peers.find((p) => p.id === id)
+        if (next && peer.url === next.url && peer.token === next.token && peer.name === next.name) continue
+        stop()
+        active.delete(id)
       }
-      const open = () => {
-        if (stopped) return
-        const c = connect(peer.url, peer.token!)
-        conn = c
-        c.on(TAURI_EVENTS.agentsChanged, apply)
-        c.onLink((link) => {
-          if (stopped || conn !== c) return
-          if (link === 'closed' || link === 'rejected') {
-            if (connections.get(peer.id) === c) connections.delete(peer.id)
-            usePeerAgentsStore.getState().setOnline(peer.id, false)
-            // 거절(그 PC 에서 이 PC 를 끊음)은 다시 시도해도 같으므로 그만둔다 — 다시 등록해야 한다
-            if (link === 'closed') timer = setTimeout(open, RETRY_MS)
-          }
-        })
-        c.connect()
-          .then(async () => {
-            if (stopped || conn !== c) return
-            connections.set(peer.id, c)
-            usePeerAgentsStore.getState().setOnline(peer.id, true)
-            // 처음 받은 것은 알리지 않는다(기준이 될 뿐이다)
-            usePeerAgentsStore.getState().setRows(peer.id, parsePeerRows(await c.call('agentsSnapshot', []), peer))
-          })
-          .catch(() => undefined)
+      usePeerAgentsStore.getState().forget(peers.map((p) => p.id))
+      for (const peer of peers) {
+        if (!peer.token || active.has(peer.id)) continue
+        active.set(peer.id, { peer, stop: watchPeer(tauri, peer, connect(peer.url, peer.token)) })
       }
-      open()
-      return () => {
-        stopped = true
-        clearTimeout(timer)
-        if (conn && connections.get(peer.id) === conn) connections.delete(peer.id)
-        conn?.close()
-      }
-    })
-    return () => stops.forEach((s) => s())
-    // sig: 주소·토큰·이름이 바뀐 PC 가 있을 때만 다시 붙는다(목록 객체가 새로 만들어진 것만으로는 다시 붙지 않는다)
-  }, [tauri, sig, connect])
+    }
+    sync(usePeersStore.getState())
+    const unsubscribe = usePeersStore.subscribe(sync)
+    return () => {
+      unsubscribe()
+      for (const { stop } of active.values()) stop()
+    }
+  }, [tauri, connect])
 }
 
 /** 이 PC 의 창에서만: 이 PC 의 에이전트 현황을 올려 둔다 — 이 PC 를 등록한 다른 PC 가 받아 간다 */

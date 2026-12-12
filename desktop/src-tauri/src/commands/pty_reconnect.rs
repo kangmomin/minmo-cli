@@ -20,6 +20,28 @@ pub fn pty_reconnect(state: State<'_, PtyState>, id: String) -> Result<(), Strin
     kick(state.hub(), &id)
 }
 
+#[tauri::command]
+pub fn pty_network_restored(state: State<'_, PtyState>) -> Result<usize, String> {
+    wake_waiting(state.hub())
+}
+
+fn wake_waiting(hub: &Hub) -> Result<usize, String> {
+    let sessions = hub.sessions.lock().map_err(|e| e.to_string())?;
+    let mut count = 0;
+    for session in sessions.values() {
+        if session.link.phase != Phase::Waiting {
+            continue;
+        }
+        if let Some(tx) = &session.tx {
+            let seq = session.link.seq;
+            if tx.send(Ev::Online { seq }).is_ok() {
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
+}
+
 pub(crate) fn kick(hub: &Hub, id: &str) -> Result<(), String> {
     let sessions = hub.sessions.lock().map_err(|e| e.to_string())?;
     let s = sessions.get(id).ok_or_else(|| format!("pty {id} 없음"))?;
@@ -93,7 +115,8 @@ impl Supervisor {
                 .recv_timeout(wake.saturating_duration_since(Instant::now()))
             {
                 Ok(Ev::Eof { gen }) => self.on_eof(gen),
-                Ok(Ev::Kick) => self.on_kick(),
+                Ok(Ev::Kick) => self.on_kick(None),
+                Ok(Ev::Online { seq }) => self.on_kick(Some(seq)),
                 Err(RecvTimeoutError::Timeout) => self.on_wake(),
                 // 세션을 뺀 쪽(pty_kill·kill_all·pty_kill_by_cwd)이 통로를 먼저 닫았다
                 Err(RecvTimeoutError::Disconnected) => Flow::Stop(None),
@@ -138,7 +161,7 @@ impl Supervisor {
         self.started + self.hub.timing.deadline
     }
 
-    fn on_kick(&mut self) -> Flow {
+    fn on_kick(&mut self, waiting_seq: Option<u64>) -> Flow {
         {
             let Some(mut sessions) = lock(&self.hub) else {
                 return Flow::Stop(None);
@@ -146,6 +169,10 @@ impl Supervisor {
             let Some(s) = sessions.get_mut(&self.id) else {
                 return Flow::Stop(None);
             };
+            // Why: 늦은 네트워크 알림이 인증 실패를 재시도하거나 다음 시도의 대기까지 건너뛰지 않게 한다.
+            if waiting_seq.is_some_and(|seq| s.link.phase != Phase::Waiting || s.link.seq != seq) {
+                return Flow::Go;
+            }
             if !pty_link::on_request(&mut s.link) {
                 return Flow::Go;
             }

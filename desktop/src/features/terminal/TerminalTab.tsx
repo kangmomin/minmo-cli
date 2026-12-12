@@ -11,6 +11,7 @@ import { Button } from '../../components/ui/button'
 import { hasTerminalTabs } from '../../lib/defaultWorkspace'
 import { newOrigin } from '../../lib/sharedState'
 import { remotePty } from '../../lib/sshHost'
+import { RemoteDisconnected } from '../../lib/remoteConnection'
 import type { PtyTmux, TauriApi, WindowsPty } from '../../lib/tauri'
 import { terminalBackground, terminalTheme } from '../../lib/theme'
 import { useUiStore } from '../../store/ui'
@@ -29,6 +30,7 @@ import type { PaneNode } from './panes'
 import { newTerminalButtonId, tabDomIds } from './tabIds'
 import { TerminalTabsBar } from './TerminalTabsBar'
 import { registerTerminalText } from './terminalText'
+import { trackRemoteOutput } from './ptyResume'
 import { usePtyLink } from './usePtyLink'
 import { attachWebgl } from './webgl'
 
@@ -441,6 +443,7 @@ function TerminalSession({
   // PTY 가 이미 종료돼 write 가 reject 되면 true — [다시 시작] 으로 gen 을 올려 xterm·PTY 를 새로 만든다(CR-08).
   // resize reject 는 살아 있는 PTY 의 일시 오류일 수 있어 종료로 보지 않는다(CR-19)
   const [ended, setEnded] = useState(false)
+  const [recovering, setRecovering] = useState(false)
   const [gen, setGen] = useState(0)
   const focusAfterRestart = useRef(false)
   const restartButton = useRef<HTMLButtonElement>(null)
@@ -464,7 +467,7 @@ function TerminalSession({
     // 다시 접속할 때의 준비 출력·구분 줄·tmux 다시 그리기는 에이전트의 출력이 아니다 — 이 이벤트가 그 데이터보다 먼저 온다
     if (e.phase === 'connecting' || e.phase === 'connected') muteTerminalActivity(paneId, RECONNECT_MUTE_MS)
   })
-  const { attach: attachLink, setId: setLinkId, linkRef } = link
+  const { attach: attachLink, setId: setLinkId, linkRef, reset: resetLink } = link
 
   // 세션 생성: 마운트 1회(다시 시작 시 gen 이 바뀌면 다시). 언마운트(이슈의 worktree 삭제 등) 시 PTY 종료
   useEffect(() => {
@@ -475,6 +478,8 @@ function TerminalSession({
     let justComposed = false
     /** 이미 떠 있던 터미널의 지난 출력을 다시 그리는 중이다 — 그 안의 질의 답·복사(OSC 52)는 그때 이미 처리됐다 */
     let replaying = false
+    let replaySeq = 0
+    let remoteOutput: ReturnType<typeof trackRemoteOutput> | undefined
     const t = new Terminal({
       cursorBlink: true,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -552,7 +557,7 @@ function TerminalSession({
       ended: false,
       owner: true,
       askResize: () => {
-        if (!state.ptyId || state.ended) return
+        if (!state.ptyId || state.ended || remoteOutput?.blocked()) return
         asked += 1
         // reject 는 무시한다 — 종료 판정은 write reject 만(CR-19)
         tauri.ptyResize(state.ptyId, t.cols, t.rows, `${origin}:${asked}`).catch(() => undefined)
@@ -629,6 +634,32 @@ function TerminalSession({
       const pending = new Map<string, { data: string; end?: number }[]>()
       let pendingChars = 0
       let settled = false
+      let missedWhileOpening = false
+      const reattach = () => {
+        if (disposed) return
+        setError(null)
+        setRecovering(false)
+        resetLink()
+        focusAfterRestart.current = el.contains(document.activeElement)
+        setGen((g) => g + 1)
+      }
+      const unresync = tauri.onRemoteResync?.((sameHost) => {
+        if (disposed || state.ended) return
+        if (!sameHost) resetLink()
+        if (remoteOutput) {
+          setError(null)
+          void remoteOutput.recover(sameHost)
+        } else if (settled) reattach()
+        else missedWhileOpening = true
+      })
+      if (unresync) cleanups.push(unresync)
+      const replay = (data: string) => {
+        const seq = ++replaySeq
+        replaying = true
+        t.write(data, () => {
+          if (seq === replaySeq) replaying = false
+        })
+      }
       // [에이전트 실행] 으로 맡겨 둔 명령은 셸이 출력을 내고 잠잠해진 뒤에 한 번 넣는다.
       // null = 아직 꺼내지 않음, undefined = 없음(또는 이미 넣음)
       let launchCmd: string | undefined | null = null
@@ -646,7 +677,7 @@ function TerminalSession({
         const id = state.ptyId
         clearTimeout(launchTimer)
         launchTimer = setTimeout(() => {
-          if (disposed || state.ended || !launchCmd || linkRef.current !== null) return
+          if (disposed || state.ended || !launchCmd || linkRef.current !== null || remoteOutput?.blocked()) return
           // ssh 가 비밀번호·호스트 키를 묻는 중이면 넣지 않고 다음 출력을 기다린다
           const buf = t.buffer?.active
           const line = buf?.getLine(buf.baseY + buf.cursorY)?.translateToString(true) ?? ''
@@ -659,9 +690,9 @@ function TerminalSession({
           launchCmd = undefined
           tauri.ptyWrite(id, `${cmd}\r`).then(
             () => markLaunched(paneId),
-            () => {
+            (error: unknown) => {
               dropLaunch(paneId)
-              state.end()
+              if (!(error instanceof RemoteDisconnected)) state.end()
             },
           )
         }, LAUNCH_DELAY_MS)
@@ -670,6 +701,7 @@ function TerminalSession({
         const unlisten = await tauri.onPtyData((e) => {
           if (disposed) return
           if (e.id === state.ptyId) {
+            if (remoteOutput) return remoteOutput.receive(e)
             t.write(e.data)
             launchWhenReady()
             return
@@ -744,18 +776,13 @@ function TerminalSession({
           if (found.cols > 0 && found.rows > 0) t.resize(found.cols, found.rows)
           // 다시 그리는 동안에는 터미널이 내는 입력을 보내지 않는다 — 지난 출력 속의 질의(커서 위치·장치 속성 등)에
           // xterm 이 또 답하면 그 답이 셸에 글자로 들어간다(이미 그때의 화면이 답한 질의다)
-          replaying = true
-          t.write(found.scrollback, () => {
-            replaying = false
-          })
+          replay(found.scrollback)
           launchWhenReady()
         }
         // 응답을 기다리는 동안 온 조각을 이어 그린다. 붙은 경우에는 지난 출력(scrollback)이 담은 위치보다 뒤의 것만 —
         // 그 앞의 조각은 이미 scrollback 에 들어 있다(위치를 모르는 조각은 겹칠 수 있으므로 버린다)
-        const early = (pending.get(id) ?? [])
-          .filter((c) => !found || (c.end !== undefined && c.end > found.offset))
-          .map((c) => c.data)
-          .join('')
+        const chunks = (pending.get(id) ?? []).filter((c) => !found || (c.end !== undefined && c.end > found.offset))
+        const early = chunks.map((c) => c.data).join('')
         pending.clear()
         if (early) {
           t.write(early)
@@ -764,6 +791,55 @@ function TerminalSession({
         // 알림은 PTY 에 적용된 순서로 온다(요청마다 하나씩) — 마지막으로 받은 알림의 크기가 곧 PTY 의 크기다
         const adopt = (cols: number, rows: number) => {
           if (cols !== t.cols || rows !== t.rows) t.resize(cols, rows)
+        }
+        if (unresync) {
+          let slow: ReturnType<typeof setTimeout> | undefined
+          cleanups.push(() => clearTimeout(slow))
+          remoteOutput = trackRemoteOutput({
+            busy(active) {
+              clearTimeout(slow)
+              if (active) slow = setTimeout(() => setRecovering(true), 350)
+              else setRecovering(false)
+            },
+            id,
+            offset: chunks.length ? chunks[chunks.length - 1].end : found?.offset ?? 0,
+            limit: MAX_PENDING_PTY_CHARS,
+            size: () => ({ cols: t.cols, rows: t.rows }),
+            find: (cursor) => cursor ? tauri.ptyFind(paneId, cursor) : tauri.ptyFind(paneId),
+            restore: (snapshot) => {
+              if (state.ended) return
+              setLinkId(id, snapshot.link)
+              tmux = Promise.resolve(snapshot.tmux ?? null)
+              if (!snapshot.resumed) {
+                state.owner = false
+                if (snapshot.cols > 0 && snapshot.rows > 0) adopt(snapshot.cols, snapshot.rows)
+              }
+              // Why: 화면 전체를 받을 때만 초기화한다. 지난 출력의 커서 질의와 복사 요청은 재실행하지 않는다.
+              if (snapshot.resumed && !snapshot.scrollback) return
+              replay((snapshot.resumed ? '' : '\x1bc') + snapshot.scrollback)
+            },
+            output: (data) => {
+              t.write(data)
+              launchWhenReady()
+            },
+            missing: (replaced) => {
+              if (state.ended) return
+              state.ptyId = null
+              if (replaced) reattach()
+              else {
+                state.end()
+                useUiStore.setState((s) => {
+                  if (s.terminalIds[paneId] !== id) return s
+                  const terminalIds = { ...s.terminalIds }
+                  delete terminalIds[paneId]
+                  return { terminalIds }
+                })
+              }
+            },
+            failed: (error) => setError(error instanceof Error ? error.message : String(error)),
+          })
+          cleanups.push(() => remoteOutput?.stop())
+          if (missedWhileOpening) void remoteOutput.recover(false)
         }
         const unResized = await tauri.onPtyResized((e) => {
           if (disposed || e.id !== id) return
@@ -800,14 +876,17 @@ function TerminalSession({
         cleanups.push(unResized)
         useUiStore.setState((s) => ({ terminalIds: { ...s.terminalIds, [paneId]: id } }))
         const sub = t.onData((d) => {
-          if (state.ended || replaying) return
-          tauri.ptyWrite(id, d).catch(state.end)
+          if (state.ended || replaying || remoteOutput?.blocked()) return
+          tauri.ptyWrite(id, d).catch((error: unknown) => {
+            if (!(error instanceof RemoteDisconnected)) state.end()
+          })
         })
         cleanups.push(() => sub.dispose())
       } catch (e) {
         settled = true
         pending.clear()
-        if (!disposed) setError(e instanceof Error ? e.message : String(e))
+        if (e instanceof RemoteDisconnected && missedWhileOpening) reattach()
+        else if (!disposed) setError(e instanceof Error ? e.message : String(e))
       }
     })()
 
@@ -834,7 +913,7 @@ function TerminalSession({
       term.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 는 바뀌지 않는 ref 다(attachLink·setLinkId·linkRef 도 바뀌지 않는다)
-  }, [tauri, spec.cwd, spec.issueId, remoteHost, remoteTmux, paneId, hintId, gen, attachLink, setLinkId, linkRef])
+  }, [tauri, spec.cwd, spec.issueId, remoteHost, remoteTmux, paneId, hintId, gen, attachLink, setLinkId, linkRef, resetLink])
 
   // 보이는 동안만 WebGL 로 그린다. 이슈·패널마다 터미널이 숨은 채 살아 있어 모두 켜 두면 페이지당 WebGL context 상한
   // (Chromium 약 16개)을 넘고, 넘친 만큼 오래된 터미널의 context 가 끊긴다. 숨은 동안은 DOM 렌더러로 둔다
@@ -926,6 +1005,7 @@ function TerminalSession({
   const restart = () => {
     focusAfterRestart.current = true
     setEnded(false)
+    setRecovering(false)
     setError(null)
     // 새 PTY 는 이전 터미널의 연결 상태를 이어받지 않는다
     link.reset()
@@ -947,6 +1027,11 @@ function TerminalSession({
           <Button size="sm" variant="secondary" onClick={restart}>
             다시 시도
           </Button>
+        </div>
+      )}
+      {recovering && !ended && !error && (
+        <div role="status" className="pointer-events-none absolute inset-x-2 top-2 z-10 rounded border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-md">
+          터미널을 복구하고 있습니다. 복구 중에는 입력이 전송되지 않습니다.
         </div>
       )}
       {ended ? (

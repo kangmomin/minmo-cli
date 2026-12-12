@@ -64,7 +64,7 @@ export function newOrigin(): string {
 }
 
 /** 묶은 것을 푸는 함수를 돌려준다 */
-export function bindShared<T>(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 'onSharedChanged'>, b: SharedBinding<T>): () => void {
+export function bindShared<T>(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 'onSharedChanged' | 'onRemoteResync'>, b: SharedBinding<T>): () => void {
   const origin = newOrigin()
   let stopped = false
   /** 마지막으로 호스트와 맞춘 값과 그 판 번호 */
@@ -85,7 +85,10 @@ export function bindShared<T>(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 
     const got = await tauri.sharedGet(b.key)
     if (stopped) return false
     rev = got.rev
-    if (got.value === null) return true
+    if (got.value === null) {
+      synced = undefined
+      return true
+    }
     let theirs: T
     try {
       theirs = JSON.parse(got.value) as T
@@ -117,21 +120,28 @@ export function bindShared<T>(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 
     }
   }
 
-  void enqueue(async () => {
-    const unlisten = await tauri.onSharedChanged((e) => {
-      if (e.key !== b.key || e.origin === origin) return
-      void enqueue(async () => {
-        if (await reconcile()) await push()
-      })
-    })
-    if (stopped) return unlisten()
-    cleanups.push(unlisten)
+  const refresh = async () => {
+    if (stopped) return
     const needsPush = await reconcile()
     if (stopped) return
     ready = true
-    // 호스트에 아직 없으면(또는 적용한 결과가 다르면) 이 화면의 값을 올린다
     if (needsPush) await push()
+  }
+  void enqueue(async () => {
+    const unlisten = await tauri.onSharedChanged((e) => {
+      if (e.key === b.key && e.origin !== origin) void enqueue(refresh)
+    })
+    if (stopped) return unlisten()
+    cleanups.push(unlisten)
+    await refresh()
   })
+
+  // Why: 오프라인 편집과 다른 기기의 수정을 마지막으로 맞춘 값 기준으로 합쳐야 한다.
+  const unresync = tauri.onRemoteResync?.(() => {
+    clearTimeout(timer)
+    void enqueue(refresh)
+  })
+  if (unresync) cleanups.push(unresync)
 
   cleanups.push(
     b.subscribe(() => {

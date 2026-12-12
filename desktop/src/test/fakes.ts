@@ -41,6 +41,7 @@ export function createFakeTauri(overrides: Partial<TauriApi> = {}) {
     onPtyExit: async () => () => {},
     onPtyResized: async () => () => {},
     ptyReconnect: async () => {},
+    ptyNetworkRestored: async () => 0,
     onPtyLink: async (cb) => {
       linkListeners.add(cb)
       return () => {

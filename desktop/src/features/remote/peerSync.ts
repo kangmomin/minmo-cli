@@ -14,6 +14,7 @@ import { create } from 'zustand'
 
 import type { ApiClient, SyncDoc, SyncNote, SyncSetting } from '@minmo/api-client'
 
+import { queryKeys } from '../../lib/queryKeys'
 import { SHARED_CONFLICT } from '../../lib/sharedState'
 import type { Peer, SharedValue, TauriApi } from '../../lib/tauri'
 import type { RemoteConnection } from '../../lib/tauri.remote'
@@ -264,6 +265,9 @@ export function useSyncApplied(tauri: TauriApi, queryClient: Pick<QueryClient, '
   useEffect(() => {
     let stop: (() => void) | null = null
     let disposed = false
+    const unresync = tauri.onRemoteResync?.(() => {
+      for (const queryKey of queryKeys.serverAll) void queryClient.invalidateQueries({ queryKey })
+    })
     void tauri
       .onSyncApplied(() => void queryClient.invalidateQueries())
       .then((un) => {
@@ -273,6 +277,7 @@ export function useSyncApplied(tauri: TauriApi, queryClient: Pick<QueryClient, '
       .catch(() => undefined)
     return () => {
       disposed = true
+      unresync?.()
       stop?.()
     }
   }, [tauri, queryClient])

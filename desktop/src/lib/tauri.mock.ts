@@ -386,6 +386,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
     ptyList: async () => [...ptyCwd].map(([id, cwd]) => ({ id, key: null, cwd, host: null })),
     onPtyExit: async () => () => {},
     onPtyResized: async () => () => {},
+    ptyNetworkRestored: async () => 0,
     ptyReconnect: async (id) => {
       handle.ptyReconnects.push(id)
     },

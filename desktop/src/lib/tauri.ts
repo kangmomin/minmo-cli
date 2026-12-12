@@ -46,6 +46,7 @@ export type PtyLinkEvent = PtyLink & { id: string }
 export type PtyTmux = { session: string; ephemeral: boolean }
 /** 이미 떠 있는 터미널 — scrollback(지금까지의 출력)을 먼저 그리고 붙는다 */
 export type PtyFound = {
+  resumed?: boolean
   id: string
   scrollback: string
   /** scrollback 이 담은 마지막 위치(전체 출력 길이) */
@@ -57,6 +58,7 @@ export type PtyFound = {
   /** 그 터미널이 붙은 tmux 세션(Rust 가 가진 실제 값, 없으면 null) */
   tmux?: PtyTmux | null
 }
+export type PtyCursor = { id: string; offset: number; cols: number; rows: number }
 export type PtyInfo = { id: string; key: string | null; cwd: string; host: string | null }
 /** by: 크기를 바꾼 화면이 ptyResize 에 넘긴 표시(없으면 null) — 화면이 자기가 바꾼 것을 알아본다 */
 export type PtyResizedEvent = { id: string; cols: number; rows: number; by?: string | null }
@@ -189,9 +191,10 @@ export interface TauriApi extends WorktreeHost, GhHost {
   ptyKill(id: string): Promise<void>
   /** cwd 가 path(또는 하위)인 PTY 를 모두 종료하고 종료 개수를 돌려준다 (worktree 삭제 전) */
   ptyKillByCwd(path: string, host?: string): Promise<number>
+  onRemoteResync?(cb: (sameHost: boolean) => void): Unlisten
   onPtyData(cb: (e: PtyDataEvent) => void): Promise<Unlisten>
   /** 패널(key)의 터미널이 이미 떠 있으면 그 터미널(없으면 null) */
-  ptyFind(key: string): Promise<PtyFound | null>
+  ptyFind(key: string, cursor?: PtyCursor): Promise<PtyFound | null>
   /** 떠 있는 터미널 목록 — 이 화면이 열지 않은 패널의 것도 포함한다 */
   ptyList(): Promise<PtyInfo[]>
   /** 셸이 끝났다 */
@@ -200,6 +203,7 @@ export interface TauriApi extends WorktreeHost, GhHost {
   onPtyResized(cb: (e: PtyResizedEvent) => void): Promise<Unlisten>
   /** 끊긴 원격 터미널을 기다리지 않고 바로 다시 접속한다(실패한 뒤면 처음부터 다시) */
   ptyReconnect(id: string): Promise<void>
+  ptyNetworkRestored(): Promise<number>
   /** 원격 터미널의 연결 상태가 바뀌었다 */
   onPtyLink(cb: (e: PtyLinkEvent) => void): Promise<Unlisten>
 
@@ -356,6 +360,7 @@ export const TAURI_COMMANDS = {
   ptyKill: 'pty_kill',
   ptyKillByCwd: 'pty_kill_by_cwd',
   ptyReconnect: 'pty_reconnect',
+  ptyNetworkRestored: 'pty_network_restored',
   ptyProcesses: 'pty_processes',
   ptyProcessesBatch: 'pty_processes_batch',
   claudeSubagents: 'claude_subagents',
@@ -464,6 +469,7 @@ export function createTauriApi(): TauriApi {
     onPtyExit: async (cb) => (await event()).listen<string>(TAURI_EVENTS.ptyExit, (e) => cb(e.payload)),
     onPtyResized: async (cb) => (await event()).listen<PtyResizedEvent>(TAURI_EVENTS.ptyResized, (e) => cb(e.payload)),
     ptyReconnect: (id) => call(C.ptyReconnect, { id }),
+    ptyNetworkRestored: () => call(C.ptyNetworkRestored),
     onPtyLink: async (cb) => (await event()).listen<PtyLinkEvent>(TAURI_EVENTS.ptyLink, (e) => cb(e.payload)),
     sharedGet: (key) => call(C.sharedGet, { key }),
     sharedSet: (key, value, origin, base) => call(C.sharedSet, { key, value, origin, base }),
