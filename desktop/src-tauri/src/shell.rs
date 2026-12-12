@@ -224,7 +224,11 @@ fn window_title(title: Option<&str>) -> String {
 /// 같은 앱 화면을 새 창으로 연다(이슈 #105). scope 가 있으면 그 조직·저장소·그룹만 보인다.
 /// 누를 때마다 새 창을 연다. async 여야 한다 — Windows 에서는 메인 스레드(동기 명령)에서 창을 만들면 멈춘다.
 #[tauri::command]
-pub async fn window_open(app: AppHandle, scope: Option<String>, title: Option<String>) -> Result<(), String> {
+pub async fn window_open(
+    app: AppHandle,
+    scope: Option<String>,
+    title: Option<String>,
+) -> Result<(), String> {
     let mut url = String::from("index.html?window=ws");
     if let Some(scope) = scope.as_deref().filter(|s| !s.is_empty()) {
         if !valid_scope(scope) {
@@ -235,7 +239,10 @@ pub async fn window_open(app: AppHandle, scope: Option<String>, title: Option<St
     }
     // 앞서 연 창이 아직 그 label 을 쓰고 있으면 다음 번호로 넘어간다
     let label = loop {
-        let label = format!("{SECONDARY_PREFIX}{}", NEXT_WINDOW.fetch_add(1, Ordering::Relaxed));
+        let label = format!(
+            "{SECONDARY_PREFIX}{}",
+            NEXT_WINDOW.fetch_add(1, Ordering::Relaxed)
+        );
         if app.get_webview_window(&label).is_none() {
             break label;
         }
@@ -253,7 +260,9 @@ pub async fn window_open(app: AppHandle, scope: Option<String>, title: Option<St
 
 /// 보조 창이 하나라도 떠 있는가 — main 을 새로 고칠 때 그 창들의 터미널을 끝내지 않기 위해
 pub fn has_secondary_windows(app: &AppHandle) -> bool {
-    app.webview_windows().keys().any(|l| l.starts_with(SECONDARY_PREFIX))
+    app.webview_windows()
+        .keys()
+        .any(|l| l.starts_with(SECONDARY_PREFIX))
 }
 
 #[cfg(test)]
@@ -275,6 +284,9 @@ mod window_tests {
         assert_eq!(window_title(None), "minmo");
         assert_eq!(window_title(Some("  ")), "minmo");
         assert_eq!(window_title(Some("acme")), "minmo — acme");
-        assert_eq!(window_title(Some(&"x".repeat(100))).chars().count(), "minmo — ".chars().count() + 80);
+        assert_eq!(
+            window_title(Some(&"x".repeat(100))).chars().count(),
+            "minmo — ".chars().count() + 80
+        );
     }
 }

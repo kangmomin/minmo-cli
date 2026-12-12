@@ -47,7 +47,9 @@ pub fn error_code(status: u16) -> String {
 }
 
 /// 키체인 호출은 blocking 스레드에서 — 실패는 이유와 관계없이 jev_keychain
-async fn with_keychain<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+async fn with_keychain<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     match tauri::async_runtime::spawn_blocking(f).await {
         Ok(Ok(v)) => Ok(v),
         _ => Err("jev_keychain".into()),
@@ -96,12 +98,27 @@ mod tests {
 
     #[test]
     fn prepare_needs_a_key_and_a_small_body() {
-        assert_eq!(prepare(None, "{}".into()), Err("jev_key_missing".to_string()));
-        assert_eq!(prepare(Some(String::new()), "{}".into()), Err("jev_key_missing".to_string()));
-        assert_eq!(prepare(Some("k".into()), "{}".into()), Ok(("k".to_string(), "{}".to_string())));
+        assert_eq!(
+            prepare(None, "{}".into()),
+            Err("jev_key_missing".to_string())
+        );
+        assert_eq!(
+            prepare(Some(String::new()), "{}".into()),
+            Err("jev_key_missing".to_string())
+        );
+        assert_eq!(
+            prepare(Some("k".into()), "{}".into()),
+            Ok(("k".to_string(), "{}".to_string()))
+        );
         assert!(prepare(Some("k".into()), "a".repeat(MAX_BODY_BYTES)).is_ok());
-        assert_eq!(prepare(Some("k".into()), "a".repeat(MAX_BODY_BYTES + 1)), Err("jev_too_large".to_string()));
-        assert_eq!(prepare(Some("k".into()), "가".repeat(MAX_BODY_BYTES / 3 + 1)), Err("jev_too_large".to_string()));
+        assert_eq!(
+            prepare(Some("k".into()), "a".repeat(MAX_BODY_BYTES + 1)),
+            Err("jev_too_large".to_string())
+        );
+        assert_eq!(
+            prepare(Some("k".into()), "가".repeat(MAX_BODY_BYTES / 3 + 1)),
+            Err("jev_too_large".to_string())
+        );
     }
 
     #[test]
@@ -115,7 +132,11 @@ mod tests {
         assert_eq!(valid_key("  sk-abc  "), Ok("sk-abc".to_string()));
         assert_eq!(valid_key("sk-test-123\n"), Ok("sk-test-123".to_string()));
         for bad in ["", "   ", "sk-a\nb", "sk a", "키에-한글", "sk-\u{7f}"] {
-            assert_eq!(valid_key(bad), Err("jev_key_invalid".to_string()), "{bad:?}");
+            assert_eq!(
+                valid_key(bad),
+                Err("jev_key_invalid".to_string()),
+                "{bad:?}"
+            );
         }
     }
 
