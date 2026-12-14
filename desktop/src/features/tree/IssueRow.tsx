@@ -261,6 +261,13 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
                   {(!navigator.locks || tauri.runtime === 'remote') && (
                     <span className="mt-1 block">다른 창이나 기기의 미저장 파일은 확인할 수 없습니다. 먼저 편집 내용을 확인하세요.</span>
                   )}
+                  {confirm.review.currentBranch && confirm.review.currentBranch !== confirm.review.branch && (
+                    <span className="mt-2 block">
+                      <span className="block">원본 브랜치 <code>{confirm.review.branch}</code></span>
+                      <span className="block">현재 브랜치 <code>{confirm.review.currentBranch}</code></span>
+                      <strong className="mt-1 block">작업 폴더만 삭제하고 두 브랜치는 모두 유지합니다.</strong>
+                    </span>
+                  )}
                   {!confirm.review.head && (
                     <span className="mt-2 block break-all text-destructive">
                       Git에 등록되지 않은 폴더입니다. 이 경로의 파일만 삭제하고 브랜치는 유지합니다.
@@ -280,7 +287,7 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
               )}
             </DialogDescription>
           </DialogHeader>
-          {confirm?.review.head && (
+          {confirm?.review.head && confirm.review.currentBranch === confirm.review.branch && (
             <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-md border p-2 text-sm sm:p-3">
               <input
                 className="mt-1 shrink-0 accent-primary"
