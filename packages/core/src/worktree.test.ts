@@ -1040,12 +1040,62 @@ describe('deleteWorktree (AC-14, EC-15, EC-16, EC-24, PTY 선종료)', () => {
     expect(t.pathStore.delete).toHaveBeenCalledWith(ID42)
   })
 
-  it.each(['other', ''])('기존 작업 폴더의 브랜치가 달라지거나 분리됨(%s) → 승인해도 삭제하지 않는다', async (branch) => {
-    const t = setupDelete({ worktrees: new Map([[P, branch]]) })
-    if (branch) {
-      expect((await t.svc.openIssue(ISSUE42)).branch).toBe(branch)
-      expect(t.store.get(ID42)?.branch).toBe(BR42)
-    }
+  it('터미널에서 브랜치를 바꾸면 두 이름을 확인하고 작업 폴더만 삭제한다', async () => {
+    const t = setupDelete({ worktrees: new Map([[P, 'other']]), local: new Set([BR42, 'other']) })
+    expect((await t.svc.openIssue(ISSUE42)).branch).toBe('other')
+    expect(t.store.get(ID42)?.branch).toBe(BR42)
+    const prompt = await t.svc.deleteWorktree(ISSUE42)
+    if (prompt.status !== 'needs_confirmation') throw new Error('삭제 확인 필요')
+    expect(prompt.review).toMatchObject({ branch: BR42, currentBranch: 'other', head: HASH })
+    expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true, review: prompt.review, deleteBranch: false })).resolves.toEqual({
+      status: 'deleted',
+    })
+    expect(t.tauri.ptyKillByCwd).toHaveBeenCalledWith(P)
+    expect(t.find(t.isRemove)).toEqual([['worktree', 'remove', P]])
+    expect(t.find((a) => a[0] === 'update-ref')).toHaveLength(0)
+    expect(t.sim.local).toEqual(new Set([BR42, 'other']))
+    expect(t.store.has(ID42)).toBe(false)
+  })
+
+  it('확인 후 같은 커밋의 다른 브랜치로 바꾸면 이전 확인으로 삭제하지 않는다', async () => {
+    const t = setupDelete({ worktrees: new Map([[P, 'other']]) })
+    const prompt = await t.svc.deleteWorktree(ISSUE42, { requireConfirmation: true })
+    if (prompt.status !== 'needs_confirmation') throw new Error('삭제 확인 필요')
+    t.sim.worktrees.set(P, BR42)
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true, review: prompt.review, deleteBranch: false })).rejects.toMatchObject({
+      code: 'worktree_changed',
+    })
+    expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    expect(t.store.has(ID42)).toBe(true)
+  })
+
+  it('두 브랜치가 같은 커밋을 가리켜도 폴더와 함께 어느 브랜치도 삭제하지 않는다', async () => {
+    const t = setupDelete({ worktrees: new Map([[P, 'other']]), local: new Set([BR42, 'other']), dirty: [' M file.txt'] })
+    await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true, deleteBranch: true })).resolves.toEqual({
+      status: 'deleted',
+      retainedBranch: BR42,
+    })
+    expect(t.find(t.isRemove)).toEqual([['worktree', 'remove', '--force', P]])
+    expect(t.find((a) => a[0] === 'update-ref')).toHaveLength(0)
+    expect(t.sim.local).toEqual(new Set([BR42, 'other']))
+  })
+
+  it('터미널 종료 중에 같은 커밋의 다른 브랜치로 바뀌어도 삭제를 중단한다', async () => {
+    const t = setupDelete()
+    t.tauri.ptyKillByCwd.mockImplementation(async () => {
+      t.sim.worktrees.set(P, 'other')
+      return 0
+    })
+    await expect(t.svc.deleteWorktree(ISSUE42)).rejects.toMatchObject({ code: 'worktree_changed' })
+    expect(t.find(t.isRemove)).toHaveLength(0)
+    expect(t.store.has(ID42)).toBe(true)
+  })
+
+  it('HEAD가 분리된 작업 폴더는 승인해도 삭제하지 않는다', async () => {
+    const t = setupDelete({ worktrees: new Map([[P, '']]) })
     await expect(t.svc.deleteWorktree(ISSUE42, { confirmed: true })).rejects.toMatchObject({ code: 'worktree_changed' })
     expect(t.find(t.isRemove)).toHaveLength(0)
     expect(t.tauri.ptyKillByCwd).not.toHaveBeenCalled()

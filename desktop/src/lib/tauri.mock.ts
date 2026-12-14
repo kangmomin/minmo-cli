@@ -31,6 +31,7 @@ export interface MinmoMockHandle {
   pickedFolder: string | null
   /** 실행한 git 명령(인자 목록) */
   gitCalls: string[][]
+  setWorktreeBranch(cwd: string, branch: string): void
   /** 터미널(PTY)로 보낸 입력 */
   ptyWrites: string[]
   ptyWriteIds: string[]
@@ -214,6 +215,11 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
     installCalls: 0,
     pickedFolder: null,
     gitCalls: [],
+    setWorktreeBranch(cwd, branch) {
+      if (!worktrees.has(cwd)) throw new Error(`worktree 없음: ${cwd}`)
+      branches.add(branch)
+      worktrees.set(cwd, branch)
+    },
     ptyWrites: [],
     ptyWriteIds: [],
     ptySpawns: 0,

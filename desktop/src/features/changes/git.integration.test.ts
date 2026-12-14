@@ -131,14 +131,13 @@ describe('Git 실제 인덱스', { timeout: 30000 }, () => {
     expect(git(main, 'diff', 'HEAD^', 'HEAD')).toBe(shown.trim())
   })
 
-  it('브랜치를 바꾼 작업 폴더는 보존하고 원래 브랜치 복귀 후 검토한 HEAD만 삭제한다', async () => {
+  function worktreeRepository() {
     const { main, git, tauri } = repository()
     const path = join(root, '작업 폴더')
     const branch = 'issue/1-test'
     git(main, 'worktree', 'add', '-b', branch, path, 'main')
     git(path, 'commit', '--allow-empty', '-qm', 'unpublished')
     const local = git(path, 'rev-parse', 'HEAD')
-    git(path, 'switch', '-c', 'other', 'main')
     const target = { owner: 'org', repo: 'repo', number: 1, key: '1', title: 'test' }
     const service = createWorktreeService({
       home: root,
@@ -148,11 +147,28 @@ describe('Git 실제 인덱스', { timeout: 30000 }, () => {
       tauri,
       pathStore: new Map([[worktreeId(target.owner, target.repo, target.key), { branch, path, main }]]),
     })
-    expect((await service.openIssue(target)).branch).toBe('other')
-    await expect(service.deleteWorktree(target, { confirmed: true })).rejects.toThrow(/브랜치/)
+    return { main, git, path, branch, local, target, service }
+  }
+
+  it('git switch 후 원본으로 돌아가지 않고 작업 폴더만 삭제해 양쪽 미전송 커밋을 보존한다', async () => {
+    const { main, git, path, branch, local, target, service } = worktreeRepository()
+    git(path, 'switch', '-c', 'other', 'main')
+    git(path, 'commit', '--allow-empty', '-qm', 'other work')
+    const other = git(path, 'rev-parse', 'HEAD')
+    const result = await service.deleteWorktree(target, { requireConfirmation: true })
+    if (result.status !== 'needs_confirmation') throw new Error('삭제 확인 누락')
+    expect(result.review).toMatchObject({ branch, currentBranch: 'other', head: other, unpushed: 1 })
+    expect(await service.deleteWorktree(target, { confirmed: true, review: result.review, deleteBranch: false })).toEqual({
+      status: 'deleted',
+    })
+    expect(existsSync(path)).toBe(false)
     expect(git(main, 'rev-parse', branch)).toBe(local)
-    expect(existsSync(path)).toBe(true)
-    git(path, 'switch', branch)
+    expect(git(main, 'rev-parse', 'other')).toBe(other)
+    expect(git(main, 'worktree', 'list', '--porcelain')).not.toContain('refs/heads/other')
+  })
+
+  it('원본 브랜치에서 확인 후 커밋이 바뀌면 삭제를 중단하고 다시 확인한 HEAD만 삭제한다', async () => {
+    const { main, git, path, branch, target, service } = worktreeRepository()
     // 태그와 이름이 같아도 symbolic-ref --short 의 축약 방식에 영향을 받지 않는다.
     git(main, 'tag', branch, 'main')
     const result = await service.deleteWorktree(target)

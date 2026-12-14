@@ -139,7 +139,14 @@ export type OpenIssueResult = {
 
 /** 삭제 전 검사. null = git 실패로 개수 불명 → 데이터 손실 방지를 위해 확인을 요구한다(EC-15) */
 export type DeleteCheck = { uncommitted: number | null; unpushed: number | null }
-export type DeleteReview = DeleteCheck & { main: string; path: string; branch: string; head: string | null; changes: string | null }
+export type DeleteReview = DeleteCheck & {
+  main: string
+  path: string
+  branch: string
+  currentBranch: string | null
+  head: string | null
+  changes: string | null
+}
 export type DeleteOptions = {
   confirmed?: boolean
   review?: DeleteReview
@@ -378,7 +385,15 @@ function changedWorktree(message = '삭제할 작업 폴더나 변경 내용이 
 }
 
 function sameReview(a: DeleteReview, b: DeleteReview): boolean {
-  return a.main === b.main && a.path === b.path && a.branch === b.branch && a.head === b.head && a.changes === b.changes && a.unpushed === b.unpushed
+  return (
+    a.main === b.main &&
+    a.path === b.path &&
+    a.branch === b.branch &&
+    a.currentBranch === b.currentBranch &&
+    a.head === b.head &&
+    a.changes === b.changes &&
+    a.unpushed === b.unpushed
+  )
 }
 
 export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
@@ -821,11 +836,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       if (wt.prunable || /^0+$/.test(wt.head) || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(wt.head)) {
         throw changedWorktree('작업 폴더의 Git 등록 정보를 확인할 수 없어 삭제를 중단했습니다.')
       }
-      if (!wt.branch || wt.branch !== entry.branch) {
-        throw changedWorktree(
-          `현재 브랜치(${wt.branch || '분리된 HEAD'})와 저장된 브랜치(${entry.branch})를 확인하세요. 원래 브랜치로 전환한 뒤 다시 시도하세요.`,
-        )
-      }
+      if (!wt.branch) throw changedWorktree('HEAD가 분리되어 있습니다. 브랜치로 전환한 뒤 다시 시도하세요.')
       // Why: 등록 정보만 남은 경로를 다른 저장소가 쓰고 있을 수 있다. 작업 폴더 쪽에서도 같은 등록과 HEAD를 확인한다.
       const r = await tauri.gitRun(['-C', entry.path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', 'HEAD'])
       const [top = '', common = '', head] = r.stdout.split(/\r?\n/)
@@ -838,12 +849,12 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
         throw changedWorktree('등록된 저장소와 작업 폴더의 Git 정보가 일치하지 않아 삭제를 중단했습니다.')
       }
     }
-    return { ...check, main, path: entry.path, branch: entry.branch, head: wt?.head ?? null }
+    return { ...check, main, path: entry.path, branch: entry.branch, currentBranch: wt?.branch ?? null, head: wt?.head ?? null }
   }
 
   /** Why: 다른 worktree가 브랜치를 가져갔거나 검사한 뒤 새 커밋이 생기면 브랜치를 남긴다. */
   async function removeReviewedBranch(review: DeleteReview): Promise<boolean> {
-    if (!review.head) return false
+    if (!review.head || review.currentBranch !== review.branch) return false
     const list = await tauri.gitRun(['-C', review.main, 'worktree', 'list', '--porcelain', '-z'])
     if (list.code !== 0 || registrations(list.stdout).some((wt) => wt.branch === review.branch)) return false
     const del = await tauri.gitRun(['-C', review.main, 'update-ref', '--no-deref', '-d', `refs/heads/${review.branch}`, review.head])
@@ -911,7 +922,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
         const review = await reviewDeletion(main, entry)
         const { uncommitted, unpushed } = review
         if (opts?.review && !sameReview(opts.review, review)) throw changedWorktree()
-        if (!opts?.confirmed && (opts?.requireConfirmation || !review.head || needsConfirmation(review))) {
+        if (!opts?.confirmed && (opts?.requireConfirmation || !review.head || review.currentBranch !== review.branch || needsConfirmation(review))) {
           return { status: 'needs_confirmation', uncommitted, unpushed, review }
         }
         function checkCurrent() {

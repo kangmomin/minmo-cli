@@ -119,6 +119,33 @@ test('저장 안 한 파일이 있으면 삭제 전에 목록과 선택지를 �
   expect(await page.evaluate(() => window.__MINMO_MOCK__?.gitCalls.some((args) => args.includes('update-ref')))).toBe(false)
 })
 
+test('터미널에서 브랜치를 바꾸면 두 브랜치를 표시하고 작업 폴더만 삭제한다', async ({ page }) => {
+  const row = await openIssue(page)
+  const current = 'fix/작업-' + 'a'.repeat(100)
+  await page.evaluate((branch) => {
+    const map = JSON.parse(localStorage.getItem('minmo-ui') ?? '{}').state.worktreePathMap as Record<string, { path: string }>
+    window.__MINMO_MOCK__!.setWorktreeBranch(map['my-org/widgets#42'].path, branch)
+  }, current)
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'worktree 삭제' }).click()
+  const dialog = page.getByRole('dialog', { name: 'worktree 삭제' })
+  await expect(dialog).toContainText('원본 브랜치 feat/42')
+  await expect(dialog).toContainText(`현재 브랜치 ${current}`)
+  await expect(dialog).toContainText('두 브랜치는 모두 유지합니다')
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0)
+  await page.setViewportSize({ width: 320, height: 568 })
+  const details = dialog.getByRole('group', { name: '삭제 전 확인' })
+  await expect.poll(() => details.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  const remove = dialog.getByRole('button', { name: '삭제', exact: true })
+  await expect(remove).toBeInViewport({ ratio: 1 })
+  await remove.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(row).not.toHaveAttribute('data-worktree', 'true')
+  const calls = await page.evaluate(() => window.__MINMO_MOCK__!.gitCalls)
+  expect(calls.filter((args) => args.includes('remove'))).toHaveLength(1)
+  expect(calls.some((args) => args.includes('update-ref'))).toBe(false)
+})
+
 test('로컬 브랜치 삭제를 직접 선택했을 때만 확인한 브랜치와 HEAD를 함께 전달한다', async ({ page }) => {
   const row = await openIssue(page)
   await row.click({ button: 'right' })
