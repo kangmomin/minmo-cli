@@ -2369,7 +2369,7 @@ dependencies = [
 
 [[package]]
 name = "minmo-desktop"
-version = "0.35.1"
+version = "0.35.2"
 dependencies = [
  "axum",
  "base64 0.21.7",
