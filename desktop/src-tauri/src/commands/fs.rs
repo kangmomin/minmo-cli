@@ -29,6 +29,11 @@ pub fn path_exists(path: String) -> bool {
     Path::new(&path).exists()
 }
 
+#[tauri::command]
+pub fn is_directory(path: String) -> bool {
+    guard_root_min(&path, 1).is_ok_and(Path::is_dir)
+}
+
 /// 재귀 삭제 — EC-10 "이번 실행이 새로 만든 경로" 정리 전용.
 /// 실수로 넓은 범위를 지우지 않도록 상대 경로·루트·홈 디렉터리와 얕은 경로(구성 요소 3개 미만)는 거부한다.
 #[tauri::command]
@@ -124,7 +129,16 @@ fn rel_string(p: &Path) -> String {
 }
 
 fn is_symlink(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+    std::fs::symlink_metadata(p).is_ok_and(|m| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if m.file_attributes() & 0x400 != 0 {
+                return true;
+            }
+        }
+        m.file_type().is_symlink()
+    })
 }
 
 /// root 아래 rel 경로의 중간 폴더 중 심볼릭 링크가 있는지 — 저장소에 커밋된 링크를 따라 root 밖에 쓰지 않게 한다
@@ -382,11 +396,18 @@ pub struct TextFile {
 /// root 아래 rel 의 실제 경로. 중간에 심볼릭 링크가 끼어 있으면 거부한다(커밋된 링크로 worktree 밖을 건드리지 않게).
 /// rel 이 비면 root 자신
 fn resolve_in(root: &str, rel: &str) -> Result<PathBuf, String> {
-    let root = guard_root(root)?;
+    let root = guard_root_min(root, 1)?;
     if rel.trim().is_empty() {
         return Ok(root.to_path_buf());
     }
     let rel = safe_rel(rel)?;
+    if rel.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy();
+        name.eq_ignore_ascii_case(".git")
+            || (cfg!(windows) && (name.contains(':') || name.ends_with(['.', ' '])))
+    }) {
+        return Err("지원하지 않는 내부 경로입니다".into());
+    }
     if has_symlink_between(root, &rel) {
         return Err(format!(
             "심볼릭 링크를 지나는 경로는 쓸 수 없습니다: {}",
@@ -472,6 +493,26 @@ pub fn fs_read_text(root: String, rel: String) -> Result<TextFile, String> {
     })
 }
 
+#[tauri::command]
+pub fn fs_read_image(root: String, rel: String) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    const MAX_BYTES: u64 = 5 * 1024 * 1024;
+    let path = resolve_in(&root, &rel)?;
+    if is_symlink(&path) || !path.is_file() {
+        return Err("일반 이미지 파일만 열 수 있습니다".into());
+    }
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("file_too_large: 5MB 보다 큰 이미지는 열 수 없습니다".into());
+    }
+    Ok(STANDARD.encode(bytes))
+}
+
 /// 텍스트 파일 저장. expected 가 있으면 읽은 뒤 바뀌지 않았을 때만 쓴다(file_changed), create 면 새 파일만(file_exists).
 /// 쓰다가 끊겨도 원본이 깨지지 않게 같은 폴더의 임시 파일에 쓴 뒤 바꾼다. 새 version 을 돌려준다
 #[tauri::command]
@@ -483,7 +524,7 @@ pub fn fs_write_text(
     create: bool,
 ) -> Result<String, String> {
     let p = resolve_in(&root, &rel)?;
-    if p == guard_root(&root)? {
+    if p == guard_root_min(&root, 1)? {
         return Err("경로가 비어 있습니다".into());
     }
     if is_symlink(&p) {
@@ -537,7 +578,7 @@ pub fn fs_create_dir(root: String, rel: String) -> Result<(), String> {
 /// 이름 바꾸기·옮기기. 대상이 이미 있으면 덮어쓰지 않는다
 #[tauri::command]
 pub fn fs_rename(root: String, from: String, to: String) -> Result<(), String> {
-    let base = guard_root(&root)?.to_path_buf();
+    let base = guard_root_min(&root, 1)?.to_path_buf();
     let src = resolve_in(&root, &from)?;
     let dst = resolve_in(&root, &to)?;
     if src == base || dst == base {
@@ -711,6 +752,29 @@ mod tests {
     }
 
     #[test]
+    fn image_preview_is_bounded_and_stays_inside_the_selected_directory() {
+        let (d, root) = root_of("file-preview");
+        std::fs::write(d.join("예시.png"), [0, 1, 2, 3]).unwrap();
+        assert!(is_directory(root.clone()));
+        assert!(!is_directory(
+            d.join("예시.png").to_string_lossy().into_owned()
+        ));
+        assert_eq!(
+            fs_read_image(root.clone(), "예시.png".into()).unwrap(),
+            "AAECAw=="
+        );
+        std::fs::write(d.join("large.jpg"), vec![0; 5 * 1024 * 1024 + 1]).unwrap();
+        assert!(fs_read_image(root.clone(), "large.jpg".into())
+            .unwrap_err()
+            .starts_with("file_too_large"));
+        assert!(fs_read_image(root.clone(), "../예시.png".into()).is_err());
+        assert!(fs_read_image(root.clone(), String::new()).is_err());
+        assert!(resolve_in(&root, ".git/config").is_err());
+        assert!(resolve_in(&root, "src/.GIT/config").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn file_tab_rejects_binary_large_and_escaping_paths() {
         let (d, root) = root_of("filetab-bad");
         std::fs::write(d.join("bin"), [0u8, 1, 2]).unwrap();
@@ -767,6 +831,7 @@ mod tests {
         let outside = tmp("filetab-outside");
         std::fs::write(outside.join("secret"), "s").unwrap();
         std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
+        assert!(fs_read_image(root.clone(), "link/secret".into()).is_err());
         assert!(fs_read_text(root.clone(), "link/secret".into()).is_err());
         assert!(fs_write_text(root.clone(), "link/new".into(), "x".into(), None, true).is_err());
         assert!(fs_remove(root.clone(), "link/secret".into()).is_err());

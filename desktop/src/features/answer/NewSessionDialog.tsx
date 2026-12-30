@@ -44,7 +44,7 @@ export function NewSessionDialog({ open, onOpenChange, connection, onOpenSetting
       >
         <DialogHeader>
           <DialogTitle>새 세션</DialogTitle>
-          <DialogDescription>이슈를 고르면 작업 폴더를 준비하고 에이전트 실행 창을 엽니다</DialogDescription>
+          <DialogDescription>원본, 이슈 없는 세션 또는 이슈를 고르면 에이전트 실행 창을 엽니다</DialogDescription>
         </DialogHeader>
         <IssuePickContext.Provider value={pick}>
           <div className="flex h-[60vh] min-h-0 min-w-0 flex-col">

@@ -60,6 +60,7 @@ export type LocalRepo = {
   path: string
   /** 화면에 보이는 이름(폴더명) */
   displayName: string
+  plain?: boolean
   /** 번호는 1부터 이어지고 지우지 않는다(닫기만) — GitHub 에 올릴 때 이슈 번호와 맞추기 위해 */
   tasks: LocalTask[]
   publish?: PublishProgress
@@ -68,6 +69,9 @@ export type LocalRepo = {
 export interface ReposState {
   /** GitHub 표기 그대로의 "owner/name" */
   added: string[]
+  repoOrder: Record<string, string[]>
+  sessionNames: Record<string, string>
+  setSessionName(id: string, title: string | null): void
   /** 저장소 id(= 가짜 소유자 아래의 저장소 이름) → 정보 */
   local: Record<string, LocalRepo>
   /** 새 프로젝트를 마지막으로 만든 상위 폴더(호스트별) */
@@ -79,8 +83,8 @@ export interface ReposState {
 
   addGitHub(owner: string, name: string): void
   removeGitHub(owner: string, name: string): void
-  addLocal(repo: Pick<LocalRepo, 'hostId' | 'path' | 'displayName'>): string
-  removeLocal(id: string): void
+  addLocal(repo: Pick<LocalRepo, 'hostId' | 'path' | 'displayName' | 'plain'>): string
+  removeLocal(id: string, replacement?: string): void
   addTask(id: string, title: string): number | null
   setTaskState(id: string, number: number, state: LocalTask['state']): void
   renameTask(id: string, number: number, title: string): void
@@ -116,6 +120,14 @@ export const useReposStore = create<ReposState>()(
   persist(
     (set, get) => ({
       added: [],
+      repoOrder: {},
+      sessionNames: {},
+      setSessionName: (id, title) => set((s) => {
+        const sessionNames = { ...s.sessionNames }
+        if (title === null) delete sessionNames[id]
+        else sessionNames[id] = normalizeNickname(title)
+        return { sessionNames }
+      }),
       local: {},
       lastParent: {},
       nicknames: {},
@@ -132,11 +144,23 @@ export const useReposStore = create<ReposState>()(
         set((s) => ({ local: { ...s.local, [id]: { ...repo, tasks: [] } } }))
         return id
       },
-      removeLocal: (id) =>
+      removeLocal: (id, replacement) =>
         set((s) => {
           const local = { ...s.local }
           delete local[id]
-          return { local }
+          const full = `${LOCAL_OWNER}/${id}`
+          const sessionNames = Object.fromEntries(Object.entries(s.sessionNames).filter(([key]) => !key.includes(`${full}#`)))
+          const groups = { ...s.groups }
+          for (const [gid, group] of Object.entries(groups)) {
+            if (!group.repos.some((r) => same(r, full))) continue
+            const repos = group.repos.flatMap((r) => same(r, full) ? replacement ? [replacement] : [] : [r])
+            groups[gid] = normalizeGroup({ ...group, repos })
+          }
+          const repoOrder = { ...s.repoOrder }
+          for (const [key, order] of Object.entries(repoOrder)) {
+            if (order.some((r) => same(r, full))) repoOrder[key] = order.filter((r) => !same(r, full))
+          }
+          return { local, sessionNames, groups, repoOrder }
         }),
       addTask: (id, title) => {
         const repo = get().local[id]

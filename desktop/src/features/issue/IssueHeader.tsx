@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useHost } from '../../app/host'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
+import { isDirectSession, sessionKind } from '@minmo/core'
 import type { IssueTarget } from '@minmo/core'
 import { isDefaultTarget } from '../../lib/defaultWorkspace'
 import { useRepoFullNameIfNicknamed, useRepoLabel } from '../../store/repos'
@@ -32,6 +33,7 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
   const issueId = host.issueId(target.owner, target.repo, target.key)
   const [launchOpen, setLaunchOpen] = useState(false)
   const isDefault = isDefaultTarget(target)
+  const kind = sessionKind(target.key)
   // 트리 메뉴의 [에이전트 실행] — 작업 폴더가 준비되면 대화상자를 연다
   const launchRequest = useUiStore((s) => s.launchRequest)
   const phase = state?.phase
@@ -67,7 +69,11 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
           {repoLabel}
         </span>
       )}
-      {isDefault ? null : target.number === null ? (
+      {isDefault ? null : kind ? (
+        <span className="min-w-0 max-w-full truncate font-medium" title={target.title}>
+          {kind.endsWith('original') ? '원본 · ' : ''}{target.title}
+        </span>
+      ) : target.number === null ? (
         <span className="flex items-center gap-1 font-medium">
           <StarIcon className="size-4 fill-amber-400 text-amber-500" />
           기타
@@ -87,7 +93,7 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
       {state?.phase === 'ready' && (
         <div className={compact || isDefault ? 'contents' : 'flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1'}>
           <div className={compact || isDefault ? 'contents' : 'flex min-w-0 flex-1 basis-48 items-center gap-3 max-md:basis-full'}>
-            {!isDefault && (
+            {!isDefault && !!state.branch && (
               <Badge
                 variant="secondary"
                 className={compact ? 'font-mono' : 'min-w-0 max-w-full shrink font-mono md:max-w-[55%]'}
@@ -114,7 +120,7 @@ export function IssueHeader({ target, state, compact = false }: IssueHeaderProps
             {!compact && ' 에이전트 실행'}
           </Button>
           <LaunchAgentDialog issueId={issueId} target={target} open={launchOpen} onOpenChange={setLaunchOpen} />
-          {!isDefault && (
+          {!isDefault && !isDirectSession(target.key) && (
             <>
               <Button {...iconOnly('로컬 파일')} variant="ghost" onClick={() => setLocalOpen(true)}>
                 <FileKeyIcon />

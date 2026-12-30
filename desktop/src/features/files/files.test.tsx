@@ -3,6 +3,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useReposStore } from '../../store/repos'
 import type { DirEntry, TauriApi } from '../../lib/tauri'
 import { createFakeTauri, deferred } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
@@ -37,7 +38,7 @@ const TREE: Record<string, DirEntry[]> = {
   src: [{ name: 'index.ts', kind: 'file' }],
 }
 
-function setup(overrides: Partial<TauriApi> = {}) {
+function setup(overrides: Partial<TauriApi> = {}, scope = SCOPE) {
   const files = new Map([
     ['README.md', '# hi\n'],
     ['src/index.ts', 'export {}\n'],
@@ -56,7 +57,7 @@ function setup(overrides: Partial<TauriApi> = {}) {
     },
     ...overrides,
   })
-  const r = renderWithDeps(<FilesTab root={ROOT} scope={SCOPE} />, makeDeps({ tauri }))
+  const r = renderWithDeps(<FilesTab root={ROOT} scope={scope} />, makeDeps({ tauri }))
   return { ...r, tauri, files, user: userEvent.setup() }
 }
 
@@ -246,6 +247,27 @@ describe('새 파일·이름 바꾸기·삭제', () => {
     expect(fileDrafts.get(SCOPE, 'DOCS.md')?.text).toBe('# hi\nkeep')
     expect(fileDrafts.get(SCOPE, 'README.md')).toBeUndefined()
     expect(fileDrafts.openFile(SCOPE)).toBe('DOCS.md')
+  })
+
+  it.each(['이름 바꾸기', '삭제'])('같은 폴더의 다른 세션에 초안이 있으면 %s 작업을 막는다', async (action) => {
+    const a = 'o/r#folder-0123456789ab'
+    const b = 'o/r#folder-original-0123456789ac'
+    useReposStore.getState().setSessionName(a, '첫 세션')
+    try {
+      fileDrafts.set(a, 'src/index.ts', { text: 'editing', saved: 'old', version: 'v1' })
+      const t = setup({}, b)
+      await t.user.click(await screen.findByRole('treeitem', { name: 'src' }))
+      await t.user.click(screen.getByRole('button', { name: action }))
+      const dialog = within(screen.getByRole('dialog'))
+      if (action === '이름 바꾸기') await t.user.type(dialog.getByLabelText('이름'), '-next')
+      await t.user.click(dialog.getByRole('button', { name: action === '삭제' ? '삭제' : '확인' }))
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('다른 세션'))
+      expect(t.tauri.removePath).not.toHaveBeenCalled()
+      expect(t.tauri.renamePath).not.toHaveBeenCalled()
+      expect(fileDrafts.get(a, 'src/index.ts')?.text).toBe('editing')
+    } finally {
+      useReposStore.getState().setSessionName(a, null)
+    }
   })
 
   it('폴더 삭제 전에 그 안의 미저장 파일을 알리고 취소하면 초안을 유지한다', async () => {

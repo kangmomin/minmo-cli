@@ -1,0 +1,49 @@
+import { useContext } from 'react'
+import type { ReactNode } from 'react'
+
+import { findFiles, OpenPreviewContext, previewFile, PreviewLocationContext } from './filePreview'
+import type { PreviewFile } from './filePreview'
+
+function LinkButton({ file, children }: { file: PreviewFile; children: ReactNode }) {
+  const open = useContext(OpenPreviewContext)
+  const location = useContext(PreviewLocationContext)
+  if (!open || !location) return <span>{children}</span>
+  return (
+    <button
+      type="button"
+      className="cursor-pointer text-left text-primary underline underline-offset-2 hover:decoration-2"
+      title={`${file.rel} · 사이드 탭에서 열기`}
+      onClick={() => open(location, file)}
+    >
+      {children}
+    </button>
+  )
+}
+
+export function PreviewLink({ href, children }: { href?: string; children: ReactNode }) {
+  const location = useContext(PreviewLocationContext)
+  const file = location && href && previewFile(location.root, href, true)
+  return file ? <LinkButton file={file}>{children}</LinkButton> : <span>{children}</span>
+}
+
+export function PreviewText({ text }: { text: string }) {
+  const location = useContext(PreviewLocationContext)
+  if (!location) return text
+  const parts: ReactNode[] = []
+  let from = 0
+  for (const { start, text: label, file } of findFiles(text, location.root)) {
+    parts.push(
+      text.slice(from, start),
+      <LinkButton key={start} file={file}>
+        {label}
+      </LinkButton>,
+    )
+    from = start + label.length
+  }
+  return (
+    <>
+      {parts}
+      {text.slice(from)}
+    </>
+  )
+}

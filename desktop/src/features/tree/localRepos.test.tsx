@@ -17,6 +17,7 @@ import { useSetupStore } from '../../store/setup'
 import { useUiStore } from '../../store/ui'
 import { createFakeApi, createFakeGitHub, createFakeTauri, fail, ok } from '../../test/fakes'
 import { makeDeps, makeWrapper, renderWithDeps } from '../../test/render'
+import { fileDrafts } from '../files/fileDrafts'
 import { WorktreeProvider, useIssueActions } from '../issue/useWorktree'
 import { AddGitHubRepoDialog, NewProjectDialog, OpenFolderDialog } from './AddRepoDialogs'
 import { registerLocalRepo, unregisterLocalRepo } from './localRepos'
@@ -90,31 +91,48 @@ describe('repos store · ui.rekey', () => {
     ])
   })
 
-  it('목록에서 제거: 기준 저장소 기록과 작업 폴더 기록도 지운다(다른 저장소는 그대로)', () => {
+  it('일반 폴더의 세션에 미저장 편집이 있으면 저장소와 세션을 모두 유지한다', async () => {
+    const id = registerLocalRepo('local', '/src/doc', true)
+    const scope = `${LOCAL_OWNER}/${id}#folder-123456789abc`
+    useReposStore.getState().setSessionName(scope, '계획')
+    fileDrafts.set(scope, 'note.md', { text: '변경', saved: '첫 줄', version: '1' })
+    try {
+      await expect(unregisterLocalRepo(id)).rejects.toThrow('저장하지 않은 파일')
+      expect(localIds()).toContain(id)
+      expect(fileDrafts.get(scope, 'note.md')?.text).toBe('변경')
+      expect(useReposStore.getState().sessionNames[scope]).toBe('계획')
+    } finally {
+      fileDrafts.clearScope(scope)
+    }
+    await unregisterLocalRepo(id)
+    expect(useReposStore.getState().sessionNames[scope]).toBeUndefined()
+  })
+
+  it('목록에서 제거: 기준 저장소 기록과 작업 폴더 기록도 지운다(다른 저장소는 그대로)', async () => {
     const id = registerLocalRepo('local', '/src/app')
     useUiStore.setState({ worktreePathMap: { [`${LOCAL_OWNER}/${id}#1`]: { path: '/w/1', branch: 'b' }, 'acme/app#1': { path: '/w/x', branch: 'x' } } })
     expect(baseRepoOf(useHostsStore.getState(), 'local', LOCAL_OWNER, id)).toBe('/src/app')
-    unregisterLocalRepo(id)
+    await unregisterLocalRepo(id)
     expect(localIds()).toEqual([])
     expect(baseRepoOf(useHostsStore.getState(), 'local', LOCAL_OWNER, id)).toBeUndefined()
     expect(Object.keys(useUiStore.getState().worktreePathMap)).toEqual(['acme/app#1'])
   })
 
-  it('목록에서 제거: 별칭도 지운다(같은 폴더를 다시 열면 새 id 라 쓰이지 않는다)', () => {
+  it('목록에서 제거: 별칭도 지운다(같은 폴더를 다시 열면 새 id 라 쓰이지 않는다)', async () => {
     const id = registerLocalRepo('local', '/src/app')
     useReposStore.getState().setNickname(LOCAL_OWNER, id, '앱')
     useReposStore.getState().setNickname('acme', 'app', 'acme 앱')
-    unregisterLocalRepo(id)
+    await unregisterLocalRepo(id)
     expect(useReposStore.getState().nicknames).toEqual({ 'acme/app': 'acme 앱' })
   })
 
-  it('목록에서 제거: 열려 있던 그 저장소의 작업은 닫는다(터미널 종료·선택 해제)', () => {
+  it('목록에서 제거: 열려 있던 그 저장소의 작업은 닫는다(터미널 종료·선택 해제)', async () => {
     const id = registerLocalRepo('local', '/src/app')
     const issueId = `${LOCAL_OWNER}/${id}#1`
     useUiStore.setState({ worktreePathMap: { [issueId]: { path: '/w/1', branch: 'b' } }, selectedIssueId: issueId, terminalIds: { [`${issueId}::1`]: 'pty-3', 'acme/app#1::1': 'pty-9' } })
     useSetupStore.getState().setOpen(issueId, { phase: 'ready', path: '/w/1', branch: 'b', pathChanged: false })
     const ptyKill = vi.fn(async () => {})
-    unregisterLocalRepo(id, ptyKill)
+    await unregisterLocalRepo(id, createFakeTauri({ ptyKill }).tauri)
     expect(ptyKill.mock.calls).toEqual([['pty-3']])
     expect(useUiStore.getState().selectedIssueId).toBeNull()
     expect(useSetupStore.getState().open).toEqual({})
@@ -261,11 +279,11 @@ describe('폴더 열기', () => {
     expect(localIds()).toHaveLength(1)
   })
 
-  it('이미 열어 둔 폴더는 다시 등록하지 않는다 · git 저장소가 아니면 거부', async () => {
+  it('이미 열어 둔 폴더는 다시 등록하지 않는다 · 존재하지 않는 경로는 거부', async () => {
     const id = registerLocalRepo('local', '/src/app')
     const { user, onOpenChange } = setup(async (args) => (args[1] === '/src/app' ? repoGit()(args) : fail('fatal: not a git repository', 128)))
     await openPath(user, '/tmp/nope')
-    expect(await screen.findByRole('alert')).toHaveTextContent('git 저장소(작업 폴더)가 아닙니다')
+    expect(await screen.findByRole('alert')).toHaveTextContent('폴더를 찾거나 열 수 없습니다')
     await user.clear(screen.getByLabelText('저장소 폴더'))
     await openPath(user, '/src/app/')
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
@@ -505,6 +523,26 @@ describe('GitHub 에 올리기', () => {
     expect(useUiStore.getState().worktreePathMap).toEqual({ 'me/app#1': { path: '/w/1', branch: 'issue/1-x' }, 'me/app#etc': { path: '/w/etc', branch: 'etc' } })
     expect(useUiStore.getState().selectedIssueId).toBeNull()
     expect(t.tauri.ptyKill).toHaveBeenCalledWith('pty-7')
+  })
+
+  it('GitHub로 전환할 때 세션과 그룹도 옮기고 세션 키로 메모를 조회하지 않는다', async () => {
+    const t = setup()
+    const from = `${LOCAL_OWNER}/${t.id}`
+    const original = 'original-112233445566'
+    const separate = 'session-112233445567'
+    const repos = useReposStore.getState()
+    repos.setSessionName(`${from}#${original}`, '원본 작업')
+    repos.setSessionName(`${from}#${separate}`, '새 실험')
+    const group = repos.saveGroup(null, { name: '앱', repos: [from] })!
+    useUiStore.getState().setWorktree(`${from}#${separate}`, { path: '/w/exp', branch: 'minmo/exp' })
+    await publishRepo(t, host, t.input)
+    const next = useReposStore.getState()
+    expect(next.groups[group].repos).toEqual(['me/app'])
+    expect(next.sessionNames[`me/app#${original}`]).toBe('원본 작업')
+    expect(next.sessionNames[`me/app#${separate}`]).toBe('새 실험')
+    expect(next.sessionNames[`${from}#${original}`]).toBeUndefined()
+    expect(useUiStore.getState().worktreePathMap[`me/app#${separate}`].path).toBe('/w/exp')
+    expect(t.api.getNotes.mock.calls.every(([, , key]) => /^(etc|[0-9]+)$/.test(key))).toBe(true)
   })
 
   it('별칭은 만든 GitHub 저장소로 옮긴다', async () => {

@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrowIcon, BotIcon, LayersIcon, ListFilterIcon, ServerCogIcon } from 'lucide-react'
+import { ArrowDownWideNarrowIcon, LayersIcon, ListFilterIcon, ServerCogIcon } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { GitHubOwner, GitHubRepo } from '@minmo/core'
@@ -25,6 +25,7 @@ import { DefaultRow } from './DefaultRow'
 import { GroupDialog } from './GroupDialog'
 import { GroupNode } from './GroupNode'
 import { PublishDialog } from './LocalRepoDialogs'
+import { RepoDragArea } from './RepoDragArea'
 import { OrgNode } from './OrgNode'
 import { PublishContext } from './publishContext'
 import { RefreshButton } from './RefreshButton'
@@ -92,8 +93,6 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
   const ownerFilter = useOwnerFilter()
   const filtering = useRepoSelection() !== null
   const [filterOpen, setFilterOpen] = useState(false)
-  const agentsOnly = useUiStore((s) => s.treeAgentsOnly)
-  const setAgentsOnly = useUiStore((s) => s.setTreeAgentsOnly)
   const sortByStatus = useUiStore((s) => s.treeSortByStatus)
   const setSortByStatus = useUiStore((s) => s.setTreeSortByStatus)
   const [publishId, setPublishId] = useState<string | null>(null)
@@ -195,16 +194,6 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
           <ListFilterIcon />
         </Button>
         <Button
-          variant={agentsOnly ? 'secondary' : 'ghost'}
-          size="icon-sm"
-          aria-label="에이전트가 있는 이슈만"
-          aria-pressed={agentsOnly}
-          title={agentsOnly ? '에이전트가 있는 이슈만 보는 중 — 누르면 모두 보기' : '에이전트가 있는 이슈만 보기'}
-          onClick={() => setAgentsOnly(!agentsOnly)}
-        >
-          <BotIcon />
-        </Button>
-        <Button
           variant={sortByStatus ? 'secondary' : 'ghost'}
           size="icon-sm"
           aria-label="에이전트 상태 순으로 정렬"
@@ -221,7 +210,7 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
         <RefreshButton />
       </div>
       <VisibleReposDialog open={filterOpen} onOpenChange={setFilterOpen} />
-      <GroupDialog id={null} open={groupOpen} onOpenChange={setGroupOpen} />
+      <GroupDialog id={null} open={groupOpen} onOpenChange={setGroupOpen} onCreated={(id) => useUiStore.getState().setExpanded(`group:${id}`, true)} />
       {publishId !== null && <PublishDialog id={publishId} open onOpenChange={(o) => !o && setPublishId(null)} />}
       {!connection.ready && selected !== null && (
         <HostStatusNotice
@@ -234,6 +223,7 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
         </HostStatusNotice>
       )}
       <ScrollArea className={connection.ready ? 'min-h-0 flex-1' : 'hidden'}>
+        <RepoDragArea>
         <PublishContext.Provider value={setPublishId}>
           {/* 오른쪽 여백을 더 둔다 — 내용 위에 겹쳐 뜨는 세로 스크롤바(10px)가 행 끝 버튼을 가리지 않게(AC-02) */}
           <div className="py-2 pl-2 pr-3">
@@ -288,6 +278,7 @@ export function SidebarContent({ connection = LOCAL_ONLY, onOpenSettings }: Side
             )}
           </div>
         </PublishContext.Provider>
+        </RepoDragArea>
       </ScrollArea>
     </>
   )

@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "minmo",
-  "version": "0.35.2",
+  "version": "0.36.0",
   "identifier": "com.minmo.desktop",
   "build": {
     "beforeDevCommand": "npm run build:server && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build:server && npm run build",
+    "beforeBuildCommand": "cargo clean --manifest-path src-tauri/Cargo.toml --target-dir src-tauri/target && npm run build:server && npm run build",
     "frontendDist": "../dist"
   },
   "app": {

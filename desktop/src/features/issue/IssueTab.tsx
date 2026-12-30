@@ -10,6 +10,7 @@ import { useDeps } from '../../app/deps'
 import { Button } from '../../components/ui/button'
 import { queryKeys } from '../../lib/queryKeys'
 import { isLocalOwner } from '../../store/repos'
+import { PreviewLink } from '../files/PreviewLink'
 import { githubErrorMessage } from '../tree/useTree'
 
 // Why: 링은 box-shadow 라 스크롤하면 자식의 배경(코드·표 머리)에 가려진다 — 내용 위에 그려지는 outline 으로 보인다.
@@ -17,6 +18,7 @@ import { githubErrorMessage } from '../tree/useTree'
 const FOCUS_OUTLINE = 'outline-none focus-visible:outline-solid focus-visible:outline-3 focus-visible:-outline-offset-3 focus-visible:outline-ring'
 
 /** 링크를 열지 못한 주소를 본문 위에 알린다 — 알림이 표 머리·체크리스트 label 안에 섞이지 않게 한 곳에 둔다 */
+const InLink = createContext(false)
 const OpenFailureContext = createContext<(href: string | null) => void>(() => undefined)
 
 export function IssueTab({ target }: { target: IssueTarget }) {
@@ -121,8 +123,8 @@ const isBlank = (body: string) => body.replace(/<!--[\s\S]*?-->/g, '').trim() ==
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
   const { tauri } = useDeps()
   const reportOpenFailure = useContext(OpenFailureContext)
-  // Why: 앱 창 안에서 이동하지 않게 http/https 만 외부 브라우저로 열고, 나머지는 글자로 둔다
-  if (href === undefined || !/^https?:/i.test(href)) return <span>{children}</span>
+  const content = <InLink.Provider value>{children}</InLink.Provider>
+  if (!href || !/^https?:/i.test(href)) return <PreviewLink href={href}>{content}</PreviewLink>
   return (
     <a
       href={href}
@@ -133,14 +135,15 @@ function MarkdownLink({ href, children }: { href?: string; children?: ReactNode 
         void tauri.openUrl(href).catch(() => reportOpenFailure(href))
       }}
     >
-      {children}
+      {content}
     </a>
   )
 }
 
-// Why: CSP 를 넓히지 않으려고 이미지를 띄우지 않고, 배지 링크 안에서 <a> 가 겹치지 않게 글자로만 둔다
-function MarkdownImage({ alt }: { alt?: string }) {
-  return <span>이미지{alt ? `: ${alt}` : ''}</span>
+function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const nested = useContext(InLink)
+  const label = alt ? `이미지: ${alt}` : '이미지'
+  return nested ? <span>{label}</span> : <PreviewLink href={src}>{label}</PreviewLink>
 }
 
 // Why: GFM 체크리스트의 체크박스에는 이름이 없다 — 항목 글자와 label 로 묶어 이름을 준다.

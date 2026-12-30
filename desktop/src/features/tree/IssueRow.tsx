@@ -1,4 +1,4 @@
-import { StarIcon } from 'lucide-react'
+import { FolderOpenIcon, SquareTerminalIcon, StarIcon } from 'lucide-react'
 import { useContext, useEffect, useId, useRef, useState } from 'react'
 
 import { Badge } from '../../components/ui/badge'
@@ -6,6 +6,8 @@ import { Button } from '../../components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../../components/ui/context-menu'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../../components/ui/tooltip'
+import { isDirectSession, issueLabel, sessionKind } from '@minmo/core'
+import { forgetIssues, withCleanScopes } from './localRepos'
 import type { IssueTarget } from '@minmo/core'
 import { useDeps } from '../../app/deps'
 import { fileDrafts } from '../files/fileDrafts'
@@ -60,6 +62,11 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
   const actions = useIssueActions()
   const { tauri } = useDeps()
   const isEtc = issue.key === 'etc'
+  const kind = sessionKind(issue.key)
+  const direct = isDirectSession(issue.key)
+  const original = kind === 'original' || kind === 'folder-original'
+  const [closing, setClosing] = useState(false)
+  const phase = useSetupStore((s) => kind ? s.open[issueId]?.phase : undefined)
   const repoLabel = useRepoLabel(owner, repo)
   // 로컬 저장소의 작업은 앱에서 닫고 다시 연다(GitHub 이슈는 GitHub 에서)
   const isTask = isLocalOwner(owner) && issue.number !== null
@@ -70,7 +77,7 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
   // assign 은 GitHub 이슈에만 있다(★기타·로컬 작업 제외)
-  const canAssign = !isEtc && !isLocalOwner(owner)
+  const canAssign = issue.number !== null && !isLocalOwner(owner)
   const assign = useAssignMe(owner, repo, issue.number)
   const assignedToMe = assign.me !== null && issue.assignees.includes(assign.me)
   const [assignError, setAssignError] = useState<string | null>(null)
@@ -88,6 +95,24 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
   // 비활성 사유는 툴팁(마우스 전용)이 아니라 항목 안에 보이고 aria-describedby 로도 읽힌다(AX-04). ★기타도 지울 수 있다(#119)
   const deleteDisabledReason = !hasWorktree ? 'worktree 가 없습니다' : null
 
+  function forgetSession() {
+    forgetIssues([issueId], tauri)
+    useUiStore.getState().removeWorktree(issueId)
+    useReposStore.getState().setSessionName(issueId, null)
+  }
+
+  async function closeSession() {
+    setDeleting(true)
+    try {
+      await withCleanScopes([issueId], forgetSession)
+    } catch (e) {
+      setDeleteError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setClosing(false)
+      setDeleting(false)
+    }
+  }
+
   async function remove(prompt?: DeletePrompt) {
     setDeleting(true)
     setDeleteError(null)
@@ -96,6 +121,7 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
       if (res.status === 'needs_confirmation') setConfirm(res)
       else {
         setConfirm(null)
+        if (kind && !res.retainedBranch) await withCleanScopes([issueId], forgetSession)
         if (res.retainedBranch) setDeleteError(`작업 폴더를 삭제했습니다. 로컬 브랜치 ${res.retainedBranch}의 상태를 확인하세요.`)
       }
     } catch (e) {
@@ -150,7 +176,12 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
             <span className="flex w-2 shrink-0 justify-center">
               <IssueAgentDot issueId={issueId} />
             </span>
-            {isEtc ? (
+            {kind ? (
+              <>
+                {original ? <FolderOpenIcon aria-label="원본" className="size-3.5 shrink-0 text-muted-foreground" /> : <SquareTerminalIcon aria-label="이슈 없는 세션" className="size-3.5 shrink-0 text-muted-foreground" />}
+                <span className={cn('truncate', hasWorktree && WORKTREE_MARK)} title={issue.title}>{issue.title}</span>
+              </>
+            ) : isEtc ? (
               <>
                 <StarIcon className="size-3.5 fill-amber-400 text-amber-500" />
                 <span className={cn(hasWorktree && WORKTREE_MARK)} title={hasWorktree ? WORKTREE_TEXT : undefined}>
@@ -211,7 +242,9 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
               {issue.state === 'open' ? '작업 닫기' : '작업 다시 열기'}
             </ContextMenuItem>
           )}
-          {deleteDisabledReason ? (
+          {kind && (direct || !hasWorktree) ? (
+            <ContextMenuItem disabled={phase === 'opening'} onSelect={() => setClosing(true)}>세션 닫기…</ContextMenuItem>
+          ) : deleteDisabledReason ? (
             <ContextMenuItem disabled variant="destructive" aria-label="worktree 삭제" aria-describedby={deleteReasonId}>
               worktree 삭제
               <span id={deleteReasonId} className="ml-auto pl-3 text-xs">
@@ -225,6 +258,20 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {closing && (
+        <Dialog open onOpenChange={setClosing}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>세션 닫기</DialogTitle>
+              <DialogDescription>‘{issue.title}’의 터미널을 종료하고 목록에서 제거합니다. 폴더와 파일은 그대로 둡니다.</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setClosing(false)}>취소</Button>
+              <Button disabled={deleting} onClick={closeSession}>세션 닫기</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
       {pathChanged && (
         <span id={pathChangedId} className="sr-only">
           {PATH_CHANGED_TEXT}
@@ -250,10 +297,10 @@ export function IssueRow({ owner, repo, issue, issueId, hasWorktree, pathChanged
             tabIndex={0}
             className="min-h-0 overflow-y-auto rounded-sm focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <DialogTitle>worktree 삭제</DialogTitle>
+            <DialogTitle>{kind && !confirm ? '세션 관리' : 'worktree 삭제'}</DialogTitle>
             {/* 데이터 손실 경고는 설명으로 두어 대화상자가 열릴 때 함께 낭독된다(AX-23) */}
             <DialogDescription className="[overflow-wrap:anywhere]">
-              {repoLabel} {isEtc ? '기타' : `#${issue.number} ${issue.title}`}
+              {repoLabel} {issueLabel(target)}
               {confirm && (
                 <span className="mt-2 block text-foreground">
                   {countText('미커밋 변경', confirm.uncommitted)}, {countText('미push 커밋', confirm.unpushed)}.

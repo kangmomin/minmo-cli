@@ -66,6 +66,7 @@ export type StepInput = {
   fromInput: number
   waiting: AgentRow[]
   overlay: boolean
+  autoAdvance?: boolean
   narrowListOpen: boolean
 }
 
@@ -204,11 +205,12 @@ export function step(state: QueueState, input: StepInput): StepResult {
     // Why: 이동 중 같은 이슈 안의 화면 변화는 열기 과정이라 사용자 선택이 아니다 — 다른 이슈를 고르거나 옛 패널에 쳐야 취소한다.
     const elsewhere = shown.issueId !== pending.from.issueId && shown.issueId !== pending.issueId
     const typedInFrom = shown.issueId === pending.from.issueId && shown.paneId === pending.from.paneId && input.fromInput > pending.at
-    if (!elsewhere && !typedInFrom) return { state }
+    const automatic = pending.reason !== 'pick' && pending.reason !== 'skip'
+    if (!elsewhere && !typedInFrom && !(automatic && input.autoAdvance === false)) return { state }
   }
   const cancelled = pending !== null
 
-  const session = observe(follow(state.session, input), input)
+  const session = observe(input.autoAdvance === false ? newSession(shown) : follow(state.session, input), input)
   // Why: 있던 패널에서 다른 패널로 바뀐 것은 사용자가 고른 것(Ctrl+T·분할)이고, 패널이 없다가 생긴 것은 늦게 열린 것이다.
   const paneSwitched = state.session !== null && state.session.paneId !== null && state.session.paneId !== shown.paneId
   let entry = state.entry !== null && state.entry.issueId === shown.issueId && !paneSwitched ? state.entry : null
@@ -226,6 +228,12 @@ export function step(state: QueueState, input: StepInput): StepResult {
   const head = input.waiting.find((r) => r.paneId !== shown.paneId && !isBlocked(r))
   const waitingHere = row !== null && isWaiting(row.status) && !isBlocked(row)
   const quiet = now - lastInput >= ADVANCE_INPUT_GUARD_MS
+
+  if (input.autoAdvance === false) {
+    // Why: 기존 세션을 복구하는 중에는 기다린다. 완료 후 다른 세션으로 이동하는 예약만 버린다.
+    if (entry?.until !== null) entry = null
+    return done()
+  }
 
   if (input.overlay || input.narrowListOpen) {
     entry = null

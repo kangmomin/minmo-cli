@@ -1,4 +1,5 @@
-import { ChevronDownIcon, ChevronRightIcon, LayersIcon, PencilIcon } from 'lucide-react'
+import { useDroppable } from '@dnd-kit/core'
+import { ChevronDownIcon, ChevronRightIcon, FolderIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import { useId, useState } from 'react'
 
 import type { SettingsScope } from '@minmo/api-client'
@@ -13,6 +14,7 @@ import { GroupDialog } from './GroupDialog'
 import { useOpenWindow } from './openWindow'
 import { OpenWindowButton } from './OpenWindowButton'
 import { RepoNode } from './RepoNode'
+import type { RepoList } from './repoOrder'
 
 export interface GroupNodeProps {
   id: string
@@ -31,14 +33,19 @@ export function GroupNode({ id, onOpenSettings }: GroupNodeProps) {
   const [editing, setEditing] = useState(false)
   const open = useOpenWindow()
   const childrenId = useId()
+  const list: RepoList = { type: 'group', id, items: (group?.repos ?? []).filter((full) => {
+    const [owner, name] = splitFullName(full)
+    return !isLocalOwner(owner) || local[name]?.hostId === hostId
+  }) }
+  const drop = useDroppable({ id: nodeId, data: { list } })
   if (!group) return null
   const label = group.name
   const openInWindow = open && (() => open({ kind: 'group', id }, label))
   const edit = () => setEditing(true)
 
   return (
-    <div>
-      <div className="group flex items-center">
+    <div ref={list.items.length === 0 ? drop.setNodeRef : undefined}>
+      <div ref={list.items.length === 0 ? undefined : drop.setNodeRef} data-group-over={drop.isOver || undefined} className="group flex items-center rounded data-[group-over]:bg-accent data-[group-over]:ring-1 data-[group-over]:ring-primary">
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <button
@@ -50,7 +57,7 @@ export function GroupNode({ id, onOpenSettings }: GroupNodeProps) {
               className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm font-medium hover:bg-accent"
             >
               {expanded ? <ChevronDownIcon className="size-3.5" /> : <ChevronRightIcon className="size-3.5" />}
-              <LayersIcon className="size-3.5" />
+              <FolderIcon className="size-3.5" />
               <span className="truncate" title={label}>
                 {label}
               </span>
@@ -61,6 +68,9 @@ export function GroupNode({ id, onOpenSettings }: GroupNodeProps) {
             <ContextMenuItem onSelect={edit}>그룹 편집…</ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
+        <Button size="icon-sm" variant="ghost" aria-label={`${label} 저장소 추가`} title="저장소 선택" onClick={edit} className="size-6 shrink-0 text-muted-foreground">
+          <PlusIcon className="size-3.5" />
+        </Button>
         {openInWindow && <OpenWindowButton label={label} onClick={openInWindow} />}
         {/* 우클릭 메뉴와 같은 동작의 버튼(AX-01), 이름에 대상을 넣는다(AX-21) */}
         <Button
@@ -77,11 +87,12 @@ export function GroupNode({ id, onOpenSettings }: GroupNodeProps) {
       <div id={childrenId} hidden={!expanded}>
         {expanded && (
           <div className="ml-3">
-            {group.repos.length === 0 && <div className="px-2 py-1 text-xs text-muted-foreground">저장소 없음 — 그룹 편집에서 고르세요</div>}
-            {group.repos.map((full) => {
+            {list.items.length === 0 && <button type="button" onClick={edit} className="w-full rounded px-2 py-2 text-left text-xs text-muted-foreground hover:bg-accent">
+              {group.repos.length ? '이 호스트에 표시할 저장소 없음' : '저장소를 선택하거나 여기로 끌어 놓으세요'}
+            </button>}
+            {list.items.map((full) => {
               const [owner, name] = splitFullName(full)
-              if (isLocalOwner(owner) && local[name]?.hostId !== hostId) return null
-              return <RepoNode key={full} repo={{ owner, name, defaultBranch: '' }} onOpenSettings={onOpenSettings} />
+              return <RepoNode key={full} list={list} repo={{ owner, name, defaultBranch: '' }} onOpenSettings={onOpenSettings} />
             })}
           </div>
         )}

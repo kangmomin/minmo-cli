@@ -35,6 +35,8 @@ import {
 } from './queue'
 import type { PendingReason, QueueState, Session, Shown } from './queue'
 
+const answerOverlayOpen = () => overlayOpen() || document.querySelector('[data-file-preview-overlay]') !== null
+
 export interface AnswerQueue {
   waiting: AgentRow[]
   working: AgentRow[]
@@ -121,7 +123,8 @@ export function useAnswerQueue(enabled: boolean, { narrowListOpen }: { narrowLis
         lastInput: shown.paneId === null ? 0 : lastInputAt(shown.paneId),
         fromInput: s.pending?.from.paneId ? lastInputAt(s.pending.from.paneId) : 0,
         waiting: queueOrder(rs, s.skipped, s.blocked).waiting,
-        overlay: overlayOpen(),
+        autoAdvance: useUiStore.getState().answerAutoAdvance,
+        overlay: answerOverlayOpen(),
         narrowListOpen: live.current.narrowListOpen,
       })
       if (res.cancelled) token.current += 1
@@ -166,11 +169,12 @@ export function useAnswerQueue(enabled: boolean, { narrowListOpen }: { narrowLis
         target: row.target!,
         paneId: row.paneId,
         keyboard: reason === 'pick',
+        background: reason !== 'pick',
         deadline: at + (reason === 'pick' ? PICK_OPEN_DEADLINE_MS : AUTO_OPEN_DEADLINE_MS),
         isStale: () => {
           const selected = useUiStore.getState().selectedIssueId
           // Why: 자동 이동은 대화상자 뒤에서 이슈를 바꾸지 않는다 — 사용자가 고른 줄만 이어 간다.
-          return token.current !== my || !live.current.enabled || (selected !== from.issueId && selected !== row.issueId) || (from.paneId !== null && lastInputAt(from.paneId) > at) || (reason !== 'pick' && overlayOpen())
+          return token.current !== my || !live.current.enabled || (selected !== from.issueId && selected !== row.issueId) || (from.paneId !== null && lastInputAt(from.paneId) > at) || (reason !== 'pick' && answerOverlayOpen())
         },
       }).then((res) => {
         if (res !== 'stale') settle(res === 'ok')
@@ -264,9 +268,9 @@ export function useAnswerQueue(enabled: boolean, { narrowListOpen }: { narrowLis
     const timer = setInterval(api.tick, TICK_MS)
     let last = shownNow()
     // Why: 보이는 패널이 바뀌면 tick 을 기다리지 않고 판단한다 — Ctrl+W 의 닫은 때가 늦게 찍히면 그 사이 옆 패널에 친 입력을 못 본다.
-    const unsubscribe = useUiStore.subscribe(() => {
+    const unsubscribe = useUiStore.subscribe((next, prev) => {
       const shown = shownNow()
-      if (shown.issueId === last.issueId && shown.paneId === last.paneId) return
+      if (shown.issueId === last.issueId && shown.paneId === last.paneId && next.answerAutoAdvance === prev.answerAutoAdvance) return
       last = shown
       api.tick()
     })

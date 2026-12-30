@@ -2,7 +2,7 @@
 // 각 단계는 다시 실행해도 되게(이미 한 일은 건너뛰게) 만들어, 중간에 실패하면 같은 버튼으로 이어서 진행한다.
 // 마지막 전환 전까지는 로컬 저장소로 계속 쓸 수 있다.
 import type { ApiClient } from '@minmo/api-client'
-import { GitHubError, lacksOrigin } from '@minmo/core'
+import { GitHubError, lacksOrigin, sessionKind } from '@minmo/core'
 import type { GitHubClient } from '@minmo/core'
 
 import type { Host } from '../../app/host'
@@ -11,7 +11,7 @@ import { useHostsStore } from '../../store/hosts'
 import { LOCAL_OWNER, repoNicknameOf, useReposStore } from '../../store/repos'
 import type { LocalTask } from '../../store/repos'
 import { useUiStore } from '../../store/ui'
-import { forgetIssues, orgNodeId, repoNodeId } from './localRepos'
+import { forgetIssues, orgNodeId, repoNodeId, withLocalScopes } from './localRepos'
 
 export type PublishStep = 'create' | 'remote' | 'push' | 'issues' | 'copy' | 'switch'
 export const PUBLISH_STEPS: readonly PublishStep[] = ['create', 'remote', 'push', 'issues', 'copy', 'switch']
@@ -34,7 +34,7 @@ export class PublishError extends Error {
 }
 
 export interface PublishDeps {
-  tauri: Pick<TauriApi, 'gitRun' | 'ptyKill'>
+  tauri: Pick<TauriApi, 'gitRun' | 'ptyKill' | 'ptyFind' | 'sshExec'>
   github: Pick<GitHubClient, 'getRepo' | 'createRepo' | 'listIssues' | 'createIssue' | 'closeIssue'>
   api: Pick<ApiClient, 'getNotes' | 'putNotes' | 'getSettings' | 'putSettings'>
 }
@@ -152,29 +152,37 @@ export async function publishRepo(deps: PublishDeps, host: Host, input: PublishI
       await deps.api.putSettings({ kind: 'project', owner, repo: name }, settings)
     }
 
-    // 6. 전환 — 여기부터는 await 없이 한 번에(중간 상태가 남지 않게)
+    // Why: 초안을 확인한 뒤 전환 중에는 다른 작업이 끼어들지 않게 한다.
     at('switch')
-    // 그 사이 작업을 더하거나 닫았으면 이슈와 어긋난다 → 전환하지 않고 다시 실행하게 한다(이어서 하면 그 차이만 반영된다)
-    if (!sameTasks(tasks, [...current().tasks].sort((a, b) => a.number - b.number))) {
-      throw new Error('올리는 동안 작업이 바뀌었습니다 — [이어서 올리기] 로 바뀐 작업을 반영하세요')
-    }
-    const issues: Record<string, string> = {}
-    for (const key of keys) issues[host.issueId(LOCAL_OWNER, input.id, key)] = host.issueId(owner, name, key)
-    // 옛 id 로 열려 있던 터미널·편집 내용·열기 상태는 정리한다(새 id 로 다시 연다)
-    forgetIssues(Object.keys(issues), deps.tauri.ptyKill)
-    const ui = useUiStore.getState()
-    ui.rekey(issues, { [repoNodeId(LOCAL_OWNER, input.id)]: repoNodeId(owner, name) })
-    ui.setExpanded(orgNodeId(owner), true)
-    const hosts = useHostsStore.getState()
-    hosts.setBaseRepo(local.hostId, owner, name, path)
-    hosts.setBaseRepo(local.hostId, LOCAL_OWNER, input.id, null)
-    const repos = useReposStore.getState()
-    // 별칭은 저장소를 따라간다
-    const nickname = repoNicknameOf(repos, LOCAL_OWNER, input.id)
-    if (nickname !== undefined) repos.setNickname(owner, name, nickname)
-    repos.setNickname(LOCAL_OWNER, input.id, null)
-    repos.addGitHub(owner, name)
-    repos.removeLocal(input.id)
+    await withLocalScopes(input.id, (ids) => {
+      // Why: 올리는 동안 바뀐 작업은 다음 시도에 반영해야 이슈 번호가 맞는다.
+      if (!sameTasks(tasks, [...current().tasks].sort((a, b) => a.number - b.number))) {
+        throw new Error('올리는 동안 작업이 바뀌었습니다 — [이어서 올리기] 로 바뀐 작업을 반영하세요')
+      }
+      const issues: Record<string, string> = {}
+      for (const key of keys) issues[host.issueId(LOCAL_OWNER, input.id, key)] = host.issueId(owner, name, key)
+      for (const id of ids) {
+        const key = id.split('#').at(-1)!
+        if (sessionKind(key)) issues[id] = host.issueId(owner, name, key)
+      }
+      forgetIssues(Object.keys(issues), deps.tauri)
+      const ui = useUiStore.getState()
+      ui.rekey(issues, { [repoNodeId(LOCAL_OWNER, input.id)]: repoNodeId(owner, name) })
+      ui.setExpanded(orgNodeId(owner), true)
+      const hosts = useHostsStore.getState()
+      hosts.setBaseRepo(local.hostId, owner, name, path)
+      hosts.setBaseRepo(local.hostId, LOCAL_OWNER, input.id, null)
+      const repos = useReposStore.getState()
+      const nickname = repoNicknameOf(repos, LOCAL_OWNER, input.id)
+      if (nickname !== undefined) repos.setNickname(owner, name, nickname)
+      repos.setNickname(LOCAL_OWNER, input.id, null)
+      repos.addGitHub(owner, name)
+      for (const [from, to] of Object.entries(issues)) {
+        const title = repos.sessionNames[from]
+        if (title) repos.setSessionName(to, title)
+      }
+      repos.removeLocal(input.id, `${owner}/${name}`)
+    })
     return { owner, name }
   } catch (e) {
     if (e instanceof PublishError) throw e

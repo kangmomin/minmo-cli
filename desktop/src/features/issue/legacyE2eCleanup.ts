@@ -1,5 +1,6 @@
 // 지운 기능(E2E 큐, #92)이 작업 폴더에 남긴 결과 폴더(.minmo/e2e)를 정리한다(#111).
 // 작업 폴더가 열릴 때(ready) 그 폴더의 호스트에서 창마다 한 번 지운다. 실패는 알리지 않는다 — 앱을 다시 시작한 뒤(또는 새 창에서) 열면 다시 시도한다.
+import { isDirectSession } from '@minmo/core'
 import { useEffect } from 'react'
 
 import { aliasOfIssue, hostOf, useHostDeps } from '../../app/host'
@@ -34,7 +35,7 @@ export function useLegacyE2eCleanup() {
       const probes = useHostsStore.getState().probes
       for (const [id, o] of Object.entries(useSetupStore.getState().open)) {
         // Why: 기본의 작업 폴더는 그 호스트의 홈이다 — 홈의 .minmo 는 지운 기능의 결과 폴더가 아니다
-        if (o.phase !== 'ready' || isDefaultIssueId(id)) continue
+        if (o.phase !== 'ready' || isDefaultIssueId(id) || isDirectSession(id.slice(id.lastIndexOf('#') + 1))) continue
         const alias = aliasOfIssue(id)
         if (alias !== null && !probes[alias]) continue
         const key = `${alias ?? ''}\n${o.path}`

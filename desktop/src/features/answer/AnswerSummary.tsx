@@ -1,3 +1,4 @@
+import { issueLabel } from '@minmo/core'
 import { useId, useRef } from 'react'
 import type { KeyboardEvent, Ref } from 'react'
 
@@ -61,6 +62,7 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
   const canAnswer = ready && hasTerminal
   const canSkip = waiting.some((r) => r.paneId !== paneId)
   const compact = useUiStore((s) => s.compact)
+  const auto = useUiStore((s) => s.answerAutoAdvance)
 
   function answer() {
     // Why: 터미널이 없으면 누름이 focusRequest 로 남아, 나중에 열린 터미널이 사용자 모르게 포커스를 가져간다.
@@ -75,7 +77,7 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
   if (compact) {
     return (
       <section aria-labelledby={ids.heading} data-answer-summary data-testid="answer-summary" data-compact className="shrink-0 border-b">
-        <div className="flex min-w-0 items-center gap-x-3 overflow-hidden whitespace-nowrap px-3 py-1 text-xs">
+        <div className="flex min-w-0 items-center gap-x-3 overflow-x-auto whitespace-nowrap px-3 py-1 text-xs">
           <h2 ref={headingRef} id={ids.heading} tabIndex={-1} data-answer-heading aria-describedby={whereId} className="sr-only focus:not-sr-only focus:rounded-sm focus:font-semibold focus:outline-none focus:ring-2 focus:ring-ring">
             세션 요약
           </h2>
@@ -140,8 +142,8 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
   }
 
   return (
-    <section aria-labelledby={ids.heading} data-answer-summary data-testid="answer-summary" className="h-40 shrink-0 border-b max-md:h-24">
-      <div className="grid h-full content-start gap-x-6 gap-y-2 overflow-y-auto px-4 py-2 text-sm md:grid-cols-2">
+    <section aria-labelledby={ids.heading} data-answer-summary data-testid="answer-summary" className="@container h-40 shrink-0 border-b max-md:h-24">
+      <div className="grid h-full content-start gap-x-6 gap-y-2 overflow-y-auto px-4 py-2 text-sm @min-[38rem]:grid-cols-2">
         <div className="grid min-w-0 content-start gap-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <h2 ref={headingRef} id={ids.heading} tabIndex={-1} data-answer-heading aria-describedby={whereId} className="rounded-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring">
@@ -224,7 +226,7 @@ export function AnswerSummary({ queue, whereId, headingRef, onNewSession }: Answ
               </>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">답을 보내면 2초 뒤 다음 세션으로 넘어갑니다.</p>
+          <p className="text-xs text-muted-foreground">{auto ? '답을 보내면 2초 뒤 다음 세션으로 넘어갑니다.' : '세션을 직접 선택하거나 건너뛸 때까지 현재 세션을 유지합니다.'}</p>
         </div>
         <div className="grid min-w-0 content-start gap-2">
           <ClaudeReply row={current} />
@@ -251,6 +253,6 @@ function useWhere(row: AgentRow | null, issueId: string | null): string {
   const target = useSetupStore((s) => (issueId === null ? undefined : s.targets[issueId]))
   const repo = useReposStore((s) => (target ? repoLabelOf(s, target.owner, target.repo) : ''))
   const host = row ? row.host : issueId === null ? null : aliasOfIssue(issueId)
-  const place = row ? `${row.repo} ${row.issue}` : target ? `${repo} ${target.number === null ? '기타' : `#${target.number} ${target.title}`}` : ''
+  const place = row ? `${row.repo} ${row.issue}` : target ? `${repo} ${issueLabel(target)}` : ''
   return host === null ? place : `${host} · ${place}`
 }

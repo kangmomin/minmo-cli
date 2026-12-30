@@ -131,6 +131,75 @@ describe('Git 실제 인덱스', { timeout: 30000 }, () => {
     expect(git(main, 'diff', 'HEAD^', 'HEAD')).toBe(shown.trim())
   })
 
+  it('원본 세션은 기존 폴더와 현재 브랜치를 유지하고 이슈 없는 세션은 별도 작업 폴더를 쓴다', async () => {
+    const { main, git, tauri } = repository()
+    const pathStore = new Map()
+    const service = createWorktreeService({
+      home: root,
+      platform: process.platform === 'win32' ? 'win32' : 'linux',
+      getEffective: async () => ({ values: { ...DEFAULT_SETTINGS, mainClonePath: main } }),
+      originalFolder: async () => main,
+      defaultBranch: async () => 'main',
+      tauri,
+      pathStore,
+    })
+    const target = { owner: 'org', repo: 'repo', number: null, key: 'original-0123456789ab', title: '본체' }
+    expect(await service.openIssue(target)).toMatchObject({ path: main, branch: 'main' })
+    git(main, 'switch', '-c', 'experiment')
+    git(main, 'tag', 'experiment')
+    expect(await service.currentBranch(main)).toBe('experiment')
+    writeFileSync(join(main, 'base.txt'), 'changed\n')
+    const branch = await service.openIssue({ ...target, key: 'session-0123456789ab' })
+    expect(branch.path).not.toBe(main)
+    expect(git(branch.path, 'branch', '--show-current')).toBe('minmo/session-0123456789ab')
+    expect(git(branch.path, 'status', '--porcelain')).toBe('')
+    expect(git(main, 'branch', '--show-current')).toBe('experiment')
+    expect(git(main, 'status', '--porcelain')).toContain('M base.txt')
+    expect(pathStore.size).toBe(1)
+  })
+
+  it('다른 저장소 안의 빈 하위 폴더를 해당 저장소의 원본으로 대신 사용하지 않는다', async () => {
+    const { main, tauri } = repository()
+    const child = join(main, 'subdir')
+    mkdirSync(child)
+    const service = createWorktreeService({
+      home: root,
+      platform: process.platform === 'win32' ? 'win32' : 'linux',
+      getEffective: async () => ({ values: { ...DEFAULT_SETTINGS, mainClonePath: child } }),
+      defaultBranch: async () => 'main',
+      tauri,
+      pathStore: new Map(),
+    })
+    await expect(service.openIssue({ owner: 'org', repo: 'repo', number: null, key: 'original-0123456789ab', title: '본체' }))
+      .rejects.toMatchObject({ code: 'main_not_repo' })
+    expect(existsSync(child)).toBe(true)
+  })
+
+  it('bare 저장소를 clone한 뒤 원본 작업 폴더는 한 번만 만든다', async () => {
+    const { main, git, tauri } = repository()
+    const clone = join(root, '_main')
+    const actual = tauri.gitRun.getMockImplementation()!
+    tauri.gitRun.mockImplementation(async (args, opts) => {
+      if (args[0] !== 'clone') return actual(args, opts)
+      if (args.at(-1) !== clone) throw new Error('예상하지 못한 clone 경로')
+      return actual(['-C', main, ...args.slice(0, -2), main, clone], opts)
+    })
+    const service = createWorktreeService({
+      home: root,
+      platform: process.platform === 'win32' ? 'win32' : 'linux',
+      getEffective: async () => ({ values: { ...DEFAULT_SETTINGS, mainClonePath: clone } }),
+      defaultBranch: async () => 'main',
+      tauri,
+      pathStore: new Map(),
+    })
+    const target = { owner: 'org', repo: 'repo', number: null, key: 'original-0123456789ab', title: '본체' }
+    const opened = await service.openIssue(target)
+    expect(git(clone, 'rev-parse', '--is-bare-repository')).toBe('true')
+    expect(existsSync(join(opened.path, 'base.txt'))).toBe(true)
+    expect(await service.openIssue({ ...target, key: 'original-0123456789ac' })).toMatchObject({ path: opened.path, created: false, branch: 'main' })
+    expect(git(opened.path, 'rev-parse', '--is-bare-repository')).toBe('false')
+  })
+
   function worktreeRepository() {
     const { main, git, tauri } = repository()
     const path = join(root, '작업 폴더')

@@ -14,6 +14,7 @@ import { useNotifyClick } from '../features/agents/navigate'
 import { useAgentTracker } from '../features/agents/useAgentTracker'
 import { useWindowViewBroadcast } from '../features/agents/windowView'
 import { ensureDefaultOpen, homeOf } from '../features/issue/defaultOpen'
+import { PreviewLayout } from '../features/files/PreviewLayout'
 import { useLegacyE2eCleanup } from '../features/issue/legacyE2eCleanup'
 import { useLegacyPathsMigration } from '../features/server/legacyPathsMigration'
 import { useDeepLinkOpen } from '../features/remote/deepLink'
@@ -328,6 +329,7 @@ export function Workspace() {
               )}
             </>
           )}
+          <PreviewLayout location={issueHost.ready && selectedId && openState?.phase === 'ready' ? { scope: selectedId, root: openState.path } : null}>
           {(target || keepTerminals) && (
             <>
               {/* 터미널 탭은 모든 이슈의 터미널을 들고 있어 항상 둔다(내리면 다른 호스트의 터미널·에이전트 추적도 끊긴다).
@@ -356,9 +358,10 @@ export function Workspace() {
               </div>
             ) : (
               <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                왼쪽 트리에서 이슈(또는 ★기타)를 선택하세요
+                왼쪽 목록에서 작업할 이슈나 세션을 선택하세요
               </div>
             ))}
+          </PreviewLayout>
         </main>
         </HostScope>
       </div>

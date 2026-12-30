@@ -1,6 +1,9 @@
 // 함께 쓰는 상태를 호스트와 맞춘다(lib/sharedState.ts) — 저장소 목록·별칭, 작업 폴더 위치, 터미널 패널 구성, 에이전트 실행 명령,
 // 호스트별 기준 저장소 폴더·기본 폴더, 저장소별 연결 호스트.
 // 테마·글자 크기·지금 보는 이슈·포커스처럼 기기마다 다른 것은 맞추지 않는다.
+import { fileDrafts } from '../features/files/fileDrafts'
+import { forgetIssues } from '../features/tree/localRepos'
+import { sessionKindOfId } from '../lib/defaultWorkspace'
 import { LAUNCH_KINDS } from '../features/agents/launch'
 import type { LaunchKind } from '../features/agents/launch'
 import { leafIds } from '../features/terminal/panes'
@@ -9,14 +12,15 @@ import { bindShared, merge3 } from '../lib/sharedState'
 import type { TauriApi } from '../lib/tauri'
 import { aliasOfHostId, useHostsStore } from './hosts'
 import type { HostsState } from './hosts'
-import { normalizeGroup, normalizeNickname, useReposStore } from './repos'
+import { isLocalOwner, normalizeGroup, normalizeNickname, useReposStore } from './repos'
 import type { ReposState } from './repos'
+import { useSessionStore } from './session'
 import { useSetupStore } from './setup'
 import type { SetupState } from './setup'
 import { reconcileIssuePanes, useUiStore } from './ui'
 import type { IssuePanes, UiState } from './ui'
 
-type SharedRepos = Pick<ReposState, 'added' | 'local' | 'nicknames' | 'groups'>
+type SharedRepos = Pick<ReposState, 'added' | 'local' | 'nicknames' | 'groups' | 'sessionNames' | 'repoOrder'>
 /** 작업 호스트 목록·지금 고른 호스트·tmux 사용은 기기마다 다르므로 뺀다 */
 type SharedHosts = Pick<HostsState, 'baseRepos' | 'baseDirs' | 'repoHosts'>
 type SharedUi = {
@@ -131,6 +135,14 @@ export function applySharedRepos(value: unknown) {
   if (!isRecord(value)) return
   const next: Partial<SharedRepos> = {}
   if (Array.isArray(value.added)) next.added = value.added.filter((x): x is string => typeof x === 'string')
+  if (isRecord(value.repoOrder)) next.repoOrder = Object.fromEntries(
+    Object.entries(value.repoOrder).filter((e): e is [string, unknown[]] => Array.isArray(e[1]))
+      .map(([id, repos]) => [id, normalizeGroup({ name: '', repos: repos.filter((r): r is string => typeof r === 'string') }).repos]),
+  )
+  if (isRecord(value.sessionNames)) next.sessionNames = Object.fromEntries(
+    Object.entries(value.sessionNames).filter((e): e is [string, string] => typeof e[1] === 'string' && !!normalizeNickname(e[1]))
+      .map(([id, title]) => [id, normalizeNickname(title)]),
+  )
   if (isRecord(value.local)) next.local = value.local as SharedRepos['local']
   // 별칭 기능 전의 값(nicknames 없음)이면 이 화면의 별칭을 그대로 둔다
   // setNickname 과 같은 규칙(소문자 키·정리한 값)으로 맞춰 받는다
@@ -186,14 +198,42 @@ function mergeHostsOnce(mine: SharedHosts, theirs: SharedHosts): SharedHosts {
   return merge3({}, mine, theirs, 3) as SharedHosts
 }
 
-/** 앱이 뜬 뒤 한 번 묶는다. 푸는 함수를 돌려준다 */
+function followSessionRemovals() {
+  return useReposStore.subscribe((next, prev) => {
+    if (next.sessionNames === prev.sessionNames) return
+    const gone = Object.keys(prev.sessionNames).filter((id) => sessionKindOfId(id) && !next.sessionNames[id])
+    if (!gone.length) return
+    const clean: string[] = []
+    for (const id of gone) {
+      if (!fileDrafts.dirty(id).length) {
+        clean.push(id)
+        continue
+      }
+      // Why: 다른 기기에서는 이 창의 Web Lock을 볼 수 없다. 편집 중인 세션은 다시 열 수 있게 남긴다.
+      const target = useSetupStore.getState().targets[id]
+      const repo = target && isLocalOwner(target.owner) && prev.local[target.repo]
+      if (target && repo && !next.local[target.repo]) {
+        useReposStore.setState((s) => ({ local: { ...s.local, [target.repo]: repo } }))
+      }
+      next.setSessionName(id, prev.sessionNames[id])
+      useSessionStore.getState().setNotice(`다른 화면에서 닫은 ‘${prev.sessionNames[id]}’ 세션에 저장하지 않은 파일이 있어 유지했습니다.`)
+    }
+    const ui = useUiStore.getState()
+    if (clean.length) forgetIssues(clean)
+    for (const id of clean) {
+      if (ui.panes[id] || ui.worktreePathMap[id] || ui.startedTerminals[id]) ui.removeWorktree(id)
+    }
+  })
+}
+
 export function bindSharedStores(tauri: Pick<TauriApi, 'sharedGet' | 'sharedSet' | 'onSharedChanged' | 'onRemoteResync'>): () => void {
   const stops = [
+    followSessionRemovals(),
     bindShared<SharedRepos>(tauri, {
       key: 'repos',
       pick: () => {
         const s = useReposStore.getState()
-        return { added: s.added, local: s.local, nicknames: s.nicknames, groups: s.groups }
+        return { added: s.added, local: s.local, nicknames: s.nicknames, groups: s.groups, sessionNames: s.sessionNames, repoOrder: s.repoOrder }
       },
       apply: applySharedRepos,
       subscribe: (cb) => useReposStore.subscribe(cb),

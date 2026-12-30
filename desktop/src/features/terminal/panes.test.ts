@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FIRST_TAB_ID, activeTabOf, addTab, closePane, effectivePane, isPaneTree, layoutPanes, leaf, leafIds, removeTab, selectedTabId, splitPane, tabList, tabOfPane } from './panes'
+import { FIRST_TAB_ID, activeTabOf, addTab, closePane, effectivePane, isPaneTree, layoutPanes, leaf, leafIds, removeTab, resizeSplit, selectedTabId, splitPane, tabList, tabOfPane } from './panes'
 import type { PaneNode, PaneTree, TabsNode, TermTab } from './panes'
 
 describe('패널 분할 트리', () => {
@@ -23,6 +23,21 @@ describe('패널 분할 트리', () => {
     expect(b.focus).toBe('p2')
     expect(closePane(leaf('p1'), 'p1')).toEqual({ tree: null, focus: null })
     expect(closePane(t, 'nope')).toEqual({ tree: t, focus: null })
+  })
+
+  it('가로와 세로로 분할한 트리에서 조절한 경계만 변경하고 다른 탭을 유지한다', () => {
+    const root = splitPane(splitPane(leaf('p1'), 'p1', 'row', 'p2'), 'p2', 'col', 'p3')
+    const tree = addTab(root, { id: 'tab', no: 2, node: leaf('p4') })
+    const updated = resizeSplit(resizeSplit(tree, 'p2', 0.3), 'p3', 0.8)
+    const [first, second] = tabList(updated)
+    expect(layoutPanes(first.node)[0].w).toBeCloseTo(0.3)
+    expect(layoutPanes(first.node)[1].h).toBeCloseTo(0.8)
+    expect(layoutPanes(first.node)[2].w).toBeCloseTo(0.7)
+    expect(layoutPanes(first.node)[2].h).toBeCloseTo(0.2)
+    expect(second).toBe(tabList(tree)[1])
+    expect(resizeSplit(updated, 'missing', 0.25)).toBe(updated)
+    expect(layoutPanes(tabList(resizeSplit(updated, 'p2', -4))[0].node)[0].w).toBe(0.1)
+    expect(layoutPanes(tabList(resizeSplit(updated, 'p2', NaN))[0].node)[0].w).toBe(0.5)
   })
 
   it('layout: 반씩 나눈 평면 사각형', () => {

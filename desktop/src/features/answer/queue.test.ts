@@ -75,6 +75,29 @@ function input(o: Partial<StepInput>): StepInput {
   return { now: T, shown: at(null), shownReady: true, row: r, paneHasAgent: r !== null, sessionPaneExists: true, lastInput: 0, fromInput: 0, waiting: [], overlay: false, narrowListOpen: false, ...o }
 }
 
+describe('자동 넘어가기 해제', () => {
+  it('접속 중인 기존 세션 복구를 취소하지 않고 완료한 뒤 자동 이동만 중지한다', () => {
+    const initial = startEntry(empty(), at(A1), T)
+    const off = input({ shown: at(A1), shownReady: false, autoAdvance: false, waiting: [row(B1)] })
+    const connecting = step(initial, off)
+    expect(connecting.state.entry).toEqual(initial.entry)
+    const restored = step(entryReady(connecting.state, T + 100), { ...off, now: T + 5000, shownReady: true })
+    expect(restored.state.entry).toBeNull()
+    expect(restored.go).toBeUndefined()
+  })
+
+  it('꺼져 있던 동안 답했거나 종료된 세션은 다시 켜도 자동으로 넘기지 않는다', () => {
+    const manual = input({ shown: at(A1), row: row(A1), autoAdvance: false, waiting: [row(B1)] })
+    const waiting = step(empty(), manual)
+    for (const current of [working(A1, T + 300), null]) {
+      const done = step(waiting.state, { ...manual, now: T + 500, row: current, paneHasAgent: !!current, lastInput: T + 100 })
+      expect(done.go).toBeUndefined()
+      const on = step(done.state, { ...manual, autoAdvance: true, now: T + 8000, row: current, paneHasAgent: !!current, lastInput: T + 100 })
+      expect(on.go).toBeUndefined()
+    }
+  })
+})
+
 /** step 을 이어 부른다 — 훅의 tick 처럼 지난 결과의 state 위에서 */
 function sim(initial: QueueState = empty()) {
   let state = initial

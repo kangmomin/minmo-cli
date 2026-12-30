@@ -1,6 +1,6 @@
 // 파일 탭: worktree 의 파일 트리 + 텍스트 편집기. 이 PC 와 원격 호스트 모두 같은 화면이다(호스트 작업은 useDeps().tauri 가 맡는다).
-import { ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FolderIcon, FolderPlusIcon, Link2Icon, PencilIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from 'lucide-react'
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ChevronDownIcon, ChevronRightIcon, FileIcon, FilePlusIcon, FolderIcon, FolderPlusIcon, Link2Icon, PanelRightOpenIcon, PencilIcon, RefreshCwIcon, SaveIcon, Trash2Icon } from 'lucide-react'
+import { lazy, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { FormEvent } from 'react'
 
 import { useDeps } from '../../app/deps'
@@ -12,6 +12,8 @@ import { Textarea } from '../../components/ui/textarea'
 import type { DirEntry } from '../../lib/tauri'
 import { cn } from '../../lib/utils'
 import { useUiStore } from '../../store/ui'
+import { relatedFileScopes } from './relatedFileScopes'
+import { imageType, MovePreviewContext, OpenPreviewContext } from './filePreview'
 import type { CodeEditorProps } from './CodeEditor'
 import {
   eolOf,
@@ -21,7 +23,7 @@ import {
   nameOf,
   nameProblem,
   parentOf,
-  withDraftGuard,
+  withDraftGuards,
   withEol,
   type DraftSnapshot,
 } from './fileDrafts'
@@ -82,6 +84,9 @@ type Prompt = { kind: 'file' | 'dir'; dir: string } | { kind: 'rename'; rel: str
 
 export function FilesTab({ root, scope }: FilesTabProps) {
   const { tauri } = useDeps()
+  const preview = useContext(OpenPreviewContext)
+  const movePreview = useContext(MovePreviewContext)
+  const shallow = root.replace(/^[A-Za-z]:/, '').split(/[\\/]/).filter(Boolean).length < 3
   const [dirs, setDirs] = useState<Record<string, DirState>>({})
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(['']))
   const [selected, setSelected] = useState<Selected>(null)
@@ -141,6 +146,23 @@ export function FilesTab({ root, scope }: FilesTabProps) {
     }
   }
 
+  async function changePath(from: string, to: string | null, apply: () => Promise<void>) {
+    const scopes = relatedFileScopes(scope, root)
+    await withDraftGuards(scopes, async () => {
+      for (const other of scopes) {
+        if (other === scope) continue
+        const affected = fileDrafts.dirty(other).some((path) => path === from || path.startsWith(`${from}/`) || (to && (path === to || path.startsWith(`${to}/`))))
+        if (affected) throw new Error('같은 폴더를 연 다른 세션에 저장하지 않은 파일이 있습니다. 해당 세션에서 먼저 저장하거나 변경을 취소하세요.')
+      }
+      await apply()
+      for (const id of scopes) {
+        fileDrafts.move(id, from, to)
+        movePreview?.({ scope: id, root }, from, to)
+      }
+      setOpenRel(fileDrafts.openFile(scope))
+    })
+  }
+
   async function submitPrompt(name: string) {
     if (!prompt) return
     const p = prompt
@@ -148,9 +170,7 @@ export function FilesTab({ root, scope }: FilesTabProps) {
       const to = joinRel(parentOf(p.rel), name)
       if (to === p.rel) return setPrompt(null)
       await run(async () => {
-        await tauri.renamePath(root, p.rel, to)
-        fileDrafts.move(scope, p.rel, to)
-        if (openRel !== null && (openRel === p.rel || openRel.startsWith(`${p.rel}/`))) openFile(to + openRel.slice(p.rel.length))
+        await changePath(p.rel, to, () => tauri.renamePath(root, p.rel, to))
         setSelected((s) => (s && s.rel === p.rel ? { ...s, rel: to } : s))
         await load(parentOf(p.rel))
       }, `${nameOf(p.rel)} → ${name}`)
@@ -180,12 +200,10 @@ export function FilesTab({ root, scope }: FilesTabProps) {
   async function removeSelected(target: FileDeletion) {
     setDeleting(true)
     await run(async () => {
-      await withDraftGuard(scope, async () => {
+      await changePath(target.rel, null, async () => {
         fileDrafts.assertCurrent(scope, target.drafts)
         await tauri.removePath(root, target.rel)
-        fileDrafts.move(scope, target.rel, null)
       })
-      if (openRel !== null && (openRel === target.rel || openRel.startsWith(`${target.rel}/`))) openFile(null)
       setSelected(null)
       await load(parentOf(target.rel))
     }, `${nameOf(target.rel)} 을(를) 삭제했습니다`)
@@ -206,17 +224,28 @@ export function FilesTab({ root, scope }: FilesTabProps) {
           <Button size="icon-sm" variant="ghost" aria-label="이름 바꾸기" title="이름 바꾸기" disabled={!selected} onClick={() => selected && setPrompt({ kind: 'rename', rel: selected.rel })}>
             <PencilIcon />
           </Button>
-          <Button size="icon-sm" variant="ghost" aria-label="삭제" title="삭제" disabled={!selected || deleting} onClick={askDelete}>
+          <Button size="icon-sm" variant="ghost" aria-label="삭제" title="삭제" disabled={!selected || deleting || shallow} onClick={askDelete}>
             <Trash2Icon />
           </Button>
+          {preview && (
+            <Button size="icon-sm" variant="ghost" aria-label="사이드 탭에서 미리보기" title="사이드 탭에서 미리보기" disabled={selected?.kind !== 'file'}
+              onClick={() => selected?.kind === 'file' && preview({ root, scope }, { rel: selected.rel })}>
+              <PanelRightOpenIcon />
+            </Button>
+          )}
           <span className="flex-1" />
           <Button size="icon-sm" variant="ghost" aria-label="파일 목록 새로고침" title="새로고침" onClick={() => void refresh()}>
             <RefreshCwIcon />
           </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-1" role="tree" aria-label="파일">
-          <DirRows rel="" depth={0} dirs={dirs} expanded={expanded} selected={selected} openRel={openRel} onToggle={toggle} onSelect={setSelected} onOpen={openFile} />
+          <DirRows rel="" depth={0} dirs={dirs} expanded={expanded} selected={selected} openRel={openRel} onToggle={toggle} onSelect={setSelected} onOpen={(rel) => {
+            const image = imageType(rel)
+            if (preview && image && image !== 'image/svg+xml' && !fileDrafts.get(scope, rel)) preview({ root, scope }, { rel })
+            else openFile(rel)
+          }} />
         </div>
+        {shallow && selected && <p className="border-t px-2 py-1 text-xs text-muted-foreground">상위 폴더 보호를 위해 루트에서 세 단계 미만인 작업 폴더에서는 삭제할 수 없습니다.</p>}
         {/* 결과 안내: live region 은 미리 렌더해 둔다 */}
         <p role="status" className="truncate border-t px-2 py-1 text-xs text-muted-foreground">
           {status}

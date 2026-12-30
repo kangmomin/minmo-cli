@@ -75,7 +75,7 @@ describe('NewSessionDialog', () => {
   it('AC-12 [새 세션] 대화상자: 이름 "새 세션"과 안내, 그 안에 프로젝트·이슈 트리를 보인다', async () => {
     const { user } = setup()
     const { dialog, row } = await expandTo(user)
-    expect(dialog).toHaveAccessibleDescription('이슈를 고르면 작업 폴더를 준비하고 에이전트 실행 창을 엽니다')
+    expect(dialog).toHaveAccessibleDescription('원본, 이슈 없는 세션 또는 이슈를 고르면 에이전트 실행 창을 엽니다')
     expect(row).toBeInTheDocument()
   })
 

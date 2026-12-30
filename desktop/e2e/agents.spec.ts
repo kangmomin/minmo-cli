@@ -94,17 +94,14 @@ test('전체 현황: 여러 이슈의 에이전트를 모아 보고 필터·정�
   await expect(dialog.getByLabel('정렬')).toHaveValue('name')
   await page.keyboard.press('Escape')
 
-  // 트리 필터: 에이전트가 있는 이슈만
-  await page.getByRole('button', { name: '에이전트가 있는 이슈만' }).click()
+  await expect(page.getByRole('button', { name: '에이전트가 있는 이슈만' })).toHaveCount(0)
   await expect(page.getByTestId('issue-row-42')).toBeVisible()
   await expect(page.getByTestId('issue-row-etc')).toBeVisible()
   await emit(page, 2, title('minmo-not-tmux'))
   await page.evaluate(() => window.__MINMO_MOCK__!.setPtyProcesses(2, ['conhost.exe']))
-  await expect(page.getByTestId('issue-row-etc')).toHaveCount(0, { timeout: 10_000 })
   await expect(page.getByTestId('issue-row-42')).toBeVisible()
-  // 필터는 저장하지 않는다 — 새로고침하면 꺼져 있다(에이전트 현황이 비어 트리가 비지 않게)
   await page.reload()
-  await expect(page.getByRole('button', { name: '에이전트가 있는 이슈만' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('button', { name: '에이전트가 있는 이슈만' })).toHaveCount(0)
   await expect(page.getByTestId('issue-row-etc')).toBeVisible()
 })
 

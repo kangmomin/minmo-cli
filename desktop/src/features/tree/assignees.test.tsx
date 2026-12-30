@@ -28,7 +28,7 @@ const issue = (number: number, assignees: string[] = []): GitHubIssue => ({
 beforeEach(() => {
   useSessionStore.setState(useSessionStore.getInitialState(), true)
   useSessionStore.setState({ token: 'tok', status: 'online', me: { id: 'usr_x', githubLogin: 'octocat', avatarUrl: null } })
-  useUiStore.setState({ expanded: {}, selectedIssueId: null, tab: 'terminal', worktreePathMap: {}, terminalIds: {}, treeAgentsOnly: false })
+  useUiStore.setState({ expanded: {}, selectedIssueId: null, tab: 'terminal', worktreePathMap: {}, terminalIds: {} })
   useSetupStore.setState({ targets: {}, open: {}, script: {}, logs: {} })
 })
 

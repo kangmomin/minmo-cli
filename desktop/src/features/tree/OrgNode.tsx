@@ -6,7 +6,10 @@ import type { SettingsScope } from '@minmo/api-client'
 import { Button } from '../../components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../../components/ui/context-menu'
 import type { GitHubOwner, GitHubRepo } from '@minmo/core'
-import { isLocalOwner } from '../../store/repos'
+import { useHost } from '../../app/host'
+import { orderRepos, orgListId } from './repoOrder'
+import type { RepoList } from './repoOrder'
+import { isLocalOwner, useReposStore } from '../../store/repos'
 import { useUiStore } from '../../store/ui'
 import type { PreviewIssue } from '../settings/ScopeSettings'
 import { useOpenWindow } from './openWindow'
@@ -40,13 +43,17 @@ export function OrgNode({ owner, extra, fixed = false, label = owner.login, unfi
   const repoFilter = useRepoFilter()
   const isExtra = (r: GitHubRepo) => !!extra?.some((x) => x.name.toLowerCase() === r.name.toLowerCase())
   const listed = fixed ? [] : repos.data
-  const shown = listed && [
+  const id = orgListId(useHost().id, owner.login)
+  const order = useReposStore((s) => s.repoOrder[id])
+  const available = listed && [
     ...listed.filter((r) => !isExtra(r)).map((r) => ({ repo: r, ...(unfiltered ? { show: true, hidden: false } : repoFilter(r.owner, r.name)) })),
     ...(extra ?? []).map((r) => ({ repo: r, show: true, hidden: false })),
   ]
     .filter((x) => x.show)
     // 추가한 저장소가 섞일 때만 이름순으로 다시 놓는다(GitHub 목록은 이미 정렬돼 있다)
     .sort((a, b) => (fixed || !extra?.length ? 0 : a.repo.name.localeCompare(b.repo.name)))
+  const shown = available && orderRepos(available, order)
+  const list: RepoList = { type: 'org', id, items: (shown ?? []).map(({ repo }) => `${repo.owner}/${repo.name}`) }
   const total = (listed?.length ?? 0) + (extra?.length ?? 0)
   const local = isLocalOwner(owner.login)
   const childrenId = useId()
@@ -110,7 +117,7 @@ export function OrgNode({ owner, extra, fixed = false, label = owner.login, unfi
               <div className="px-2 py-1 text-xs text-muted-foreground">표시하도록 고른 저장소 없음</div>
             )}
             {shown?.map(({ repo: r, hidden }) => (
-              <RepoNode key={`${r.owner}/${r.name}`} repo={r} hidden={hidden} onOpenSettings={onOpenSettings} />
+              <RepoNode key={`${r.owner}/${r.name}`} repo={r} list={list} hidden={hidden} onOpenSettings={onOpenSettings} />
             ))}
           </div>
         )}

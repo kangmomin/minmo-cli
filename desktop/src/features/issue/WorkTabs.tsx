@@ -3,7 +3,7 @@ import { useMemo, useRef } from 'react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs'
 import type { IssueTarget } from '@minmo/core'
 import { aliasOfIssue, useHost } from '../../app/host'
-import { isDefaultIssueId, workTabOf } from '../../lib/defaultWorkspace'
+import { isDefaultIssueId, sessionKindOfId, workTabOf } from '../../lib/defaultWorkspace'
 import { useHostsStore } from '../../store/hosts'
 import { useSetupStore } from '../../store/setup'
 import type { IssueOpenState } from '../../store/setup'
@@ -34,6 +34,7 @@ export interface WorkTabsProps {
 
 export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit, describedBy }: WorkTabsProps) {
   const tab = useUiStore((s) => s.tab)
+  const tabGap = useUiStore((s) => s.tabGap)
   const setTab = useUiStore((s) => s.setTab)
   const open = useSetupStore((s) => s.open)
   const probes = useHostsStore((s) => s.probes)
@@ -43,6 +44,8 @@ export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit,
   const id = issueId ?? scopedId
   // Why: 기본은 터미널만 쓴다 — 저장된 작업 탭과 관계없이 터미널을 보이고, 탭 줄은 DOM 을 남긴 채 감춘다(TerminalTab 이 다시 마운트되지 않게)
   const isDefault = isDefaultIssueId(id)
+  const kind = sessionKindOfId(id)
+  const plain = kind?.startsWith('folder')
   const effectiveTab = workTabOf(id, tab)
   const terminalTrigger = useRef<HTMLButtonElement>(null)
 
@@ -61,14 +64,14 @@ export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit,
   return (
     <Tabs value={effectiveTab} onValueChange={(v) => setTab(v as WorkTab)} className="min-h-60 flex-1 gap-0 max-md:min-h-72" hidden={!target}>
       {target && !terminalOnly && (
-        <TabsList className="mx-3 mt-2" hidden={isDefault}>
+        <TabsList className="mx-3 mt-2 max-w-[calc(100%-1.5rem)] shrink-0 justify-start overflow-x-auto" style={{ gap: tabGap }} hidden={isDefault}>
           <TabsTrigger ref={terminalTrigger} value="terminal">
             터미널
           </TabsTrigger>
-          <TabsTrigger value="changes">변경</TabsTrigger>
+          {!plain && <TabsTrigger value="changes">변경</TabsTrigger>}
           <TabsTrigger value="files">파일</TabsTrigger>
-          <TabsTrigger value="notes">메모</TabsTrigger>
-          <TabsTrigger value="issue">이슈</TabsTrigger>
+          {!kind && <TabsTrigger value="notes">메모</TabsTrigger>}
+          {!kind && <TabsTrigger value="issue">이슈</TabsTrigger>}
         </TabsList>
       )}
       <div className="@container relative min-h-0 flex-1">
@@ -99,7 +102,7 @@ export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit,
         {target && !terminalOnly && (
           <>
             {/* 준비 전(안내 문구뿐)에는 포커스 가능한 내용이 없으므로 패널이 tabIndex 0 을 유지한다(tabs.tsx 가 포커스 링을 그린다) */}
-            <TabsContent value="changes" tabIndex={state?.phase === 'ready' ? -1 : 0} className="absolute inset-0">
+            {!plain && <TabsContent value="changes" tabIndex={state?.phase === 'ready' ? -1 : 0} className="absolute inset-0">
               {state?.phase === 'ready' ? (
                 <ChangesTab
                   key={id}
@@ -114,7 +117,7 @@ export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit,
               ) : (
                 <p className="p-4 text-sm text-muted-foreground">worktree 가 준비되면 변경 내역을 볼 수 있습니다.</p>
               )}
-            </TabsContent>
+            </TabsContent>}
             <TabsContent value="files" tabIndex={state?.phase === 'ready' ? -1 : 0} className="absolute inset-0">
               {state?.phase === 'ready' ? (
                 <FilesTab key={`${id}|${state.path}`} root={state.path} scope={id} />
@@ -123,13 +126,13 @@ export function WorkTabs({ target, issueId, state, terminalOnly = false, onExit,
               )}
             </TabsContent>
             {/* 메모는 로딩·비활성 시 NotesTab 이 자체 Tab 정지점을 두므로 패널은 -1 (CR-20) */}
-            <TabsContent value="notes" tabIndex={-1} className="absolute inset-0">
+            {!kind && <TabsContent value="notes" tabIndex={-1} className="absolute inset-0">
               <NotesTab key={id} owner={target.owner} repo={target.repo} issueKey={target.key} />
-            </TabsContent>
+            </TabsContent>}
             {/* Why: IssueTab 의 내용 영역이 Tab 정지점이므로 패널은 -1 (AX-19) */}
-            <TabsContent value="issue" tabIndex={-1} className="absolute inset-0">
+            {!kind && <TabsContent value="issue" tabIndex={-1} className="absolute inset-0">
               <IssueTab key={id} target={target} />
-            </TabsContent>
+            </TabsContent>}
           </>
         )}
       </div>

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { isOfflineError } from '../../lib/apiErrors'
 import { useDeps } from '../../app/deps'
 import { aliasOfIssue, coreIdOf, hostOf, useHost, useHostDeps } from '../../app/host'
-import { GitHubError, worktreeId as coreWorktreeId } from '@minmo/core'
+import { GitHubError, sessionKind, worktreeId as coreWorktreeId } from '@minmo/core'
 import type { GitHubClient, GitHubIssue, GitHubOwner } from '@minmo/core'
 import { queryKeys } from '../../lib/queryKeys'
 import { useHostsStore } from '../../store/hosts'
@@ -87,7 +87,9 @@ export function useIssues(owner: string, repo: string, enabled: boolean) {
   const worktreeId = useHost().issueId
   const map = useUiStore((s) => s.worktreePathMap)
   const local = isLocalOwner(owner)
-  const tasks = useReposStore((s) => (local ? s.local[repo]?.tasks : undefined))
+  const localRepo = useReposStore((s) => (local ? s.local[repo] : undefined))
+  const tasks = localRepo?.tasks
+  const sessionNames = useReposStore((s) => s.sessionNames)
   const query = useQuery({ ...issuesQueryOptions(github, owner, repo), enabled: enabled && !local })
   // 렌더마다 새 배열을 만들면 RepoNode 의 경로 비교 memo 가 매번 다시 돈다
   const data = query.data
@@ -99,8 +101,16 @@ export function useIssues(owner: string, repo: string, enabled: boolean) {
       // 작업 중인(이 호스트에 worktree 가 있는) 이슈를 위로 — 이슈가 많아도 하던 일을 바로 찾게. 그 안에서는 최신 번호 순
       .sort((a, b) => Number(hasWorktree(String(b.number))) - Number(hasWorktree(String(a.number))) || b.number - a.number)
       .map((i) => ({ key: String(i.number), number: i.number, title: i.title, state: i.state, htmlUrl: 'htmlUrl' in i ? (i as GitHubIssue).htmlUrl : null, assignees: 'assignees' in i ? (i as GitHubIssue).assignees : [] }))
-    return [ETC_ISSUE as TreeIssue, ...rows]
-  }, [data, local, tasks, map, owner, repo, worktreeId])
+    const prefix = worktreeId(owner, repo, '')
+    const sessions = Object.entries(sessionNames).flatMap(([id, title]): TreeIssue[] => {
+      if (!id.startsWith(prefix)) return []
+      const key = id.slice(prefix.length)
+      const kind = sessionKind(key)
+      if (!kind || kind.startsWith('folder') !== !!localRepo?.plain) return []
+      return [{ ...ETC_ISSUE, key, title }]
+    })
+    return localRepo?.plain ? sessions : [...sessions, ETC_ISSUE as TreeIssue, ...rows]
+  }, [data, local, tasks, map, owner, repo, worktreeId, sessionNames, localRepo?.plain])
   return { ...query, issues }
 }
 

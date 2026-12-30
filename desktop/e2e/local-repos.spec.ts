@@ -137,7 +137,7 @@ test('GitHub 에 올리기 → 저장소·이슈를 만들고 GitHub 저장소�
   await expect(page.getByTestId('issue-row-2')).toHaveCount(0)
 })
 
-test('폴더 열기: 폴더 선택 창으로 고른 저장소를 로컬 저장소로 연다 · git 저장소가 아니면 거부', async ({ page }) => {
+test('폴더 열기: 폴더 선택 창으로 고른 저장소를 로컬 저장소로 연다 · 존재하지 않는 경로는 거부', async ({ page }) => {
   // 열 폴더를 먼저 만든다(mock git 에 저장소로 등록)
   await newProject(page, 'existing')
   await localRepo(page).hover()
@@ -150,7 +150,7 @@ test('폴더 열기: 폴더 선택 창으로 고른 저장소를 로컬 저장�
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('저장소 폴더').fill('/home/minmo/nope')
   await dialog.getByRole('button', { name: '열기' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('git 저장소(작업 폴더)가 아닙니다')
+  await expect(dialog.getByRole('alert')).toContainText('폴더를 찾거나 열 수 없습니다')
 
   await page.evaluate(() => {
     window.__MINMO_MOCK__!.pickedFolder = '/home/minmo/src/existing'

@@ -1,4 +1,5 @@
 // 전체 현황의 줄 만들기와 필터·정렬·그루핑(순수 함수 — 화면은 AgentsOverview.tsx)
+import { issueLabel } from '@minmo/core'
 import type { IssueTarget } from '@minmo/core'
 
 import { isDefaultIssueId } from '../../lib/defaultWorkspace'
@@ -56,7 +57,7 @@ export function toRows(panes: Record<string, PaneAgent>, ctx: RowContext, subage
       host,
       hostLabel: host ?? '이 PC',
       repo: isDefault ? '기본' : t ? ctx.repoLabel(t.owner, t.repo) : p.issueId,
-      issue: isDefault || !t ? '' : t.number === null ? '기타' : `#${t.number} ${t.title}`,
+      issue: isDefault || !t ? '' : issueLabel(t),
       agent: p.agent,
       agentLabel: p.agent === 'other' ? `기타(${p.program})` : AGENT_LABEL[p.agent],
       label: p.label,

@@ -35,6 +35,7 @@ const focusLost = () => document.activeElement === null || document.activeElemen
 
 export function TerminalTabsBar({ spec }: { spec: TerminalSessionSpec }) {
   const issueId = spec.issueId
+  const tabGap = useUiStore((s) => s.tabGap)
   const { tauri } = useBaseDeps()
   const openKeyWorks = tauri.runtime !== 'remote'
   const tree = useUiStore((s) => s.panes[issueId]?.tree ?? null)
@@ -242,7 +243,8 @@ export function TerminalTabsBar({ spec }: { spec: TerminalSessionSpec }) {
         aria-label="터미널 탭"
         // Why: 탭 줄에 다시 들어오면 고른 탭에 포커스한다(APG) — 메뉴는 portal 이라 DOM 으로 안팎을 본다
         onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && setFocusedTab(null)}
-        className="flex items-end gap-1"
+        className="flex items-end"
+        style={{ gap: tabGap }}
       >
         {tabs.map((t) => (
           <TabButton

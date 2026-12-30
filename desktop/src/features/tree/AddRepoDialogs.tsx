@@ -14,7 +14,7 @@ import { Label } from '../../components/ui/label'
 import { LOCAL_OWNER, useReposStore } from '../../store/repos'
 import { findLocalByPath, registerGitHubRepo, registerLocalRepo, revealRepo } from './localRepos'
 import { githubErrorMessage } from './useTree'
-import { githubRepoOfRemote, parseGitHubRepo, resolveInputPath, verifyRepoFolder } from './verifyRepoFolder'
+import { githubRepoOfRemote, parseGitHubRepo, resolveInputPath, verifyProjectFolder, verifyRepoFolder } from './verifyRepoFolder'
 
 export interface AddRepoDialogProps {
   open: boolean
@@ -202,7 +202,7 @@ export function OpenFolderDialog(props: AddRepoDialogProps) {
     <Shell
       {...props}
       title="폴더 열기"
-      description="이미 있는 git 저장소 폴더를 엽니다. GitHub 저장소면 그 저장소의 이슈와 함께, 아니면 앱 안의 작업으로 관리합니다. 작업 폴더(worktree)는 이 저장소에서 만들며, 폴더의 체크아웃은 건드리지 않습니다."
+      description="일반 폴더는 Git 초기화 없이 그대로 엽니다. Git 저장소라면 원본과 별도 작업 폴더를 쓸 수 있고, GitHub 저장소는 이슈도 함께 표시합니다."
     >
       <OpenFolderBody onDone={() => props.onOpenChange(false)} />
     </Shell>
@@ -220,7 +220,7 @@ function OpenFolderBody({ onDone }: { onDone(): void }) {
   const alive = useAlive()
 
   async function openFolder(opts: { commit?: boolean; asLocal?: boolean }) {
-    const res = await verifyRepoFolder(tauri, { home, platform }, path)
+    const res = await verifyProjectFolder(tauri, { home, platform }, path)
     if (!alive.current) return
     if (!res.ok) {
       setError(res.error)
@@ -229,6 +229,11 @@ function OpenFolderBody({ onDone }: { onDone(): void }) {
     const already = findLocalByPath(host.id, res.top, platform)
     if (already !== undefined) {
       revealRepo(LOCAL_OWNER, already)
+      onDone()
+      return
+    }
+    if ('plain' in res) {
+      registerLocalRepo(host.id, res.top, true)
       onDone()
       return
     }

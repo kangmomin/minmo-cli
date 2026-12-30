@@ -5,7 +5,7 @@ import { Input } from '../../components/ui/input'
 import { Label } from '../../components/ui/label'
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group'
 import { THEMES, THEME_LABEL } from '../../lib/theme'
-import { FONT_SIZE, useUiStore } from '../../store/ui'
+import { FONT_SIZE, TAB_GAP, useUiStore } from '../../store/ui'
 import type { Theme } from '../../store/ui'
 import { DEFAULT_AGENT_COMMANDS, LAUNCH_KINDS, LAUNCH_LABEL, PROMPT_SLOT, buildCommand } from '../agents/launch'
 import type { LaunchKind } from '../agents/launch'
@@ -15,6 +15,8 @@ export function AppearanceSection() {
   const fid = (name: string) => `${uid}-${name}`
   const theme = useUiStore((s) => s.theme)
   const setTheme = useUiStore((s) => s.setTheme)
+  const tabGap = useUiStore((s) => s.tabGap)
+  const setTabGap = useUiStore((s) => s.setTabGap)
   const fontSize = useUiStore((s) => s.fontSize)
   const setFontSize = useUiStore((s) => s.setFontSize)
   // Why: 입력 중인 글자 — 범위 안의 숫자가 됐을 때만 적용한다("1" 을 치는 순간 9 로 바뀌지 않게)
@@ -36,6 +38,17 @@ export function AppearanceSection() {
           ))}
         </RadioGroup>
         <p className="text-xs text-muted-foreground">바꾸면 바로 적용되고 이 PC 에 저장됩니다.</p>
+      </section>
+
+      <section className="grid gap-2" aria-labelledby={fid('tab-gap')}>
+        <h3 id={fid('tab-gap')} className="text-sm font-semibold">탭 간격</h3>
+        <div className="flex flex-wrap items-center gap-3">
+          <input type="range" aria-labelledby={fid('tab-gap')} min={TAB_GAP.min} max={TAB_GAP.max} value={tabGap}
+            className="w-36 accent-primary" aria-valuetext={`${tabGap}px`} onChange={(e) => setTabGap(e.target.valueAsNumber)} />
+          <span className="w-10 text-sm tabular-nums">{tabGap}px</span>
+          <Button type="button" size="sm" variant="outline" disabled={tabGap === TAB_GAP.default} onClick={() => setTabGap(TAB_GAP.default)}>간격 초기화</Button>
+        </div>
+        <p className="text-xs text-muted-foreground">작업, 터미널, 미리보기 탭 사이의 간격을 조절합니다.</p>
       </section>
 
       <section className="grid gap-2" aria-labelledby={fid('font')}>

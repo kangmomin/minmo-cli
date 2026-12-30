@@ -18,6 +18,7 @@ import { LOCAL_HOST_ID, aliasOfHostId, baseDirOf, baseRepoOf, hostIdOf, repoAlia
 import { clampNickname, isLocalOwner, normalizeNickname, repoKey, repoLabelOf, repoNicknameOf, repoShortNameOf, shortNameTaken, useReposStore } from '../../store/repos'
 import { useSessionStore } from '../../store/session'
 import { BaseRepoDialog } from '../tree/BaseRepoDialog'
+import { CopyProjectSettings } from './CopyProjectSettings'
 import { SharePathsSection } from './SharePathsSection'
 import { useSettings } from './useSettings'
 
@@ -226,7 +227,7 @@ function SettingsBody({ scope, previewIssue }: { scope: SettingsScope; previewIs
         // Why: 레코드가 바뀌면(저장 후 재조회) 폼을 새로 초기화한다. 경로·스크립트 공유를 바꾼 뒤에도 그렇다 —
         // 함께 쓰는 값과 이 PC 의 값은 수정 시각이 같을 수 있어, 남은 입력을 저장하면 한쪽 값이 다른 쪽에 들어간다
         <SettingsForm
-          key={recordKey}
+          key={JSON.stringify([scope, recordKey])}
           scope={scope}
           record={s.record!}
           inherited={s.inherited}
@@ -401,6 +402,27 @@ function SettingsForm(props: {
   const [errors, setErrors] = useState<Partial<Record<keyof SettingsValues, string>>>({})
   const [formError, setFormError] = useState<string | null>(null)
 
+  function copyProject(source: SettingsRecord) {
+    props.onSaveStart()
+    setErrors({})
+    setFormError(null)
+    setText((prev) => ({
+      ...prev,
+      branchTemplate: source.branchTemplate ?? '',
+      etcBranchName: source.etcBranchName ?? '',
+      worktreePath: source.worktreePath ?? '',
+    }))
+    setScriptMode(initialScriptMode(scope, source.postCreateScript))
+    setScript(source.postCreateScript ?? '')
+    setPosixMode(initialScriptMode(scope, source.postCreateScriptPosix))
+    setPosixScript(source.postCreateScriptPosix ?? '')
+    setSparseMode(initialSparseMode(scope, source.sparsePaths))
+    setSparse(source.sparsePaths ?? '')
+    setIgnoredMode(initialIgnoredMode(scope, source.ignoredCopyExclude))
+    const exclude = [source.ignoredCopyExclude, inherited?.ignoredCopyExclude].find((v) => v != null && ignoredCopyNames(v) !== null)
+    setIgnored(exclude ?? DEFAULT_IGNORED_COPY_EXCLUDE)
+  }
+
   // 미리보기 이슈의 원본 폴더 — 이슈 열기(useWorktree)와 같은 규칙. 없으면 메인 clone 경로
   const origin = useOriginFolder(host.id, previewIssue?.owner ?? '', previewIssue?.repo ?? '')
   // 경로의 {alias} — 이슈 열기와 같은 값(위의 별칭 칸을 고치면 바로 반영된다)
@@ -464,6 +486,7 @@ function SettingsForm(props: {
   return (
     <form onSubmit={(e) => void onSubmit(e)} className="grid gap-4">
       <fieldset disabled={offline} className="grid gap-4">
+        {scope.kind === 'project' && <CopyProjectSettings owner={scope.owner} repo={scope.repo} disabled={isSaving || offline} onCopy={copyProject} />}
         {TEXT_FIELDS.map(({ field, label, hint }) => (
           <div key={field} className="grid gap-1.5">
             <Label htmlFor={fieldId(field)}>{label}</Label>

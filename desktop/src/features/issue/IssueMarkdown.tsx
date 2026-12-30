@@ -1,8 +1,13 @@
 import { memo } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { defaultUrlTransform } from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkBreaks from 'remark-breaks'
 import remarkGfm from 'remark-gfm'
+
+function linkUrl(url: string) {
+  if (/^[^/:?#]+\.[a-z0-9_+-]{1,16}:\d+(?::\d+)?$/i.test(url)) return url
+  return /^(?:file:\/\/|[a-z]:[\\/])/i.test(url) ? url : defaultUrlTransform(url)
+}
 
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
 
@@ -10,7 +15,7 @@ const REMARK_PLUGINS = [remarkGfm, remarkBreaks]
 export const IssueMarkdown = memo(function IssueMarkdown({ body, components }: { body: string; components: Components }) {
   return (
     <div className="markdown">
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={components} skipHtml>
+      <Markdown urlTransform={linkUrl} remarkPlugins={REMARK_PLUGINS} components={components} skipHtml>
         {body}
       </Markdown>
     </div>

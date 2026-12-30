@@ -70,6 +70,42 @@ beforeEach(() => {
   useReposStore.setState({ local: {}, nicknames: {} })
 })
 
+it('다른 저장소의 설정을 검토 후 저장한다. 대상의 원본 경로와 별칭을 유지한다', async () => {
+  useReposStore.setState({ added: ['Other/template'], nicknames: { 'myorg/repo-a': 'work' } })
+  const source = {
+    ...EMPTY,
+    mainClonePath: '/wrong/source',
+    branchTemplate: 'new/{number}',
+    worktreePath: '../{key}',
+    postCreateScript: 'npm ci',
+    postCreateScriptPosix: '',
+    sparsePaths: 'src',
+    ignoredCopyExclude: 'tmp',
+  }
+  const api = createFakeApi({
+    getSettings: async (s) => s.kind === 'global' ? GLOBAL : s.kind === 'org' ? EMPTY :
+      s.owner === 'Other' ? source : { ...EMPTY, mainClonePath: '/real/path', etcBranchName: 'old' },
+    putSettings: async () => EMPTY,
+  })
+  const user = userEvent.setup()
+  renderWithDeps(<ScopeSettings scope={PROJECT} previewIssue={ISSUE} />, makeDeps({ api }))
+  await user.click(await screen.findByRole('button', { name: '다른 저장소 설정 가져오기' }))
+  const dialog = within(screen.getByRole('dialog'))
+  await user.click(dialog.getByLabelText('Other/template'))
+  await user.click(dialog.getByRole('button', { name: '가져오기' }))
+  expect(api.putSettings).not.toHaveBeenCalled()
+  expect(await field('브랜치 템플릿')).toHaveValue('new/{number}')
+  expect(await field('메인 clone 경로')).toHaveValue('/real/path')
+  expect(await field('기타 브랜치명')).toHaveValue('')
+  expect(await field('별칭')).toHaveValue('work')
+  await user.click(screen.getByRole('button', { name: '저장' }))
+  await waitFor(() => expect(api.putSettings).toHaveBeenCalledWith(PROJECT, {
+    mainClonePath: '/real/path', branchTemplate: 'new/{number}', etcBranchName: null,
+    worktreePath: '../{key}', postCreateScript: 'npm ci', postCreateScriptPosix: '',
+    sparsePaths: 'src', ignoredCopyExclude: 'tmp',
+  }))
+})
+
 describe('저장소 별칭(#73, 이 PC 에 저장)', () => {
   const ALIAS_ORG: SettingsRecord = { ...EMPTY, worktreePath: '~/w/{alias}/{key}', updatedAt: '2026-11-09T00:00:00.000Z' }
 

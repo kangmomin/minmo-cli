@@ -15,7 +15,7 @@ const always = () => true
 const notRemote = (runtime: RuntimeKind) => runtime !== 'remote'
 
 export const SECTIONS: Section[] = [
-  { id: 'appearance', title: '모양', keywords: ['테마', 'Ghostty', '블랙', '라이트', '다크', '글자 크기', '폰트', 'font'], visible: always },
+  { id: 'appearance', title: '모양', keywords: ['테마', 'Ghostty', '블랙', '라이트', '다크', '글자 크기', '폰트', 'font', '탭 간격'], visible: always },
   { id: 'notify', title: '알림·표시', keywords: ['알림', '에이전트 알림', 'AI 사용량', '사용량', '하단 바'], visible: always },
   { id: 'agents', title: '에이전트', keywords: ['에이전트', '실행 명령', '명령', 'Claude', 'Codex', 'Gemini', 'prompt'], visible: always },
   {

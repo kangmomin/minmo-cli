@@ -48,7 +48,6 @@ beforeEach(() => {
     tab: 'terminal',
     worktreePathMap: { 'my-org/widgets#3': { path: '/w/3', branch: 'issue/3' } },
     terminalIds: {},
-    treeAgentsOnly: false,
     treeSortByStatus: false,
   })
   useSetupStore.setState({ targets: {}, open: {}, script: {}, logs: {} })
@@ -113,16 +112,11 @@ describe('상태 순 정렬 (#98)', () => {
     await waitFor(() => expect(rows()).toEqual(['5', '4', '1', '2', 'etc', '3']))
   })
 
-  it('"에이전트가 있는 이슈만" 과 함께 건다', async () => {
-    useUiStore.setState({ treeSortByStatus: true, treeAgentsOnly: true })
+  it('상태 정렬을 켜도 에이전트가 없는 이슈와 기타 행이 남는다', async () => {
+    useUiStore.setState({ treeSortByStatus: true, selectedIssueId: 'my-org/widgets#3' })
     await renderTree()
-    expect(rows()).toEqual(['4', '1', '2', '5'])
-  })
-
-  it('agentsOnly 와 함께: 에이전트가 없는 선택 이슈는 남고 맨 뒤에 온다', async () => {
-    useUiStore.setState({ treeSortByStatus: true, treeAgentsOnly: true, selectedIssueId: 'my-org/widgets#3' })
-    await renderTree()
-    expect(rows()).toEqual(['4', '1', '2', '5', '3'])
+    expect(screen.queryByRole('button', { name: '에이전트가 있는 이슈만' })).not.toBeInTheDocument()
+    expect(rows()).toEqual(['4', '1', '2', '5', 'etc', '3'])
   })
 
   it('한 이슈에 패널이 여럿이면 가장 급한 상태로, 기타 프로그램(개발 서버 등)은 세지 않는다', async () => {

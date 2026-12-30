@@ -15,9 +15,10 @@ export function ensureDefaultOpen(issueId: string, home: string | null): void {
   st.setOpen(issueId, { phase: 'ready', path: home, branch: '', pathChanged: false })
 }
 
-export function openDefault(host: Host, home: string | null): void {
+export function openDefault(host: Host, home: string | null, opts: { select?: boolean } = {}): void {
   const id = host.issueId(DEFAULT_TARGET.owner, DEFAULT_TARGET.repo, DEFAULT_TARGET.key)
   ensureDefaultOpen(id, home)
+  if (opts.select === false) return
   const ui = useUiStore.getState()
   ui.selectIssue(id)
   ui.setTab('terminal')

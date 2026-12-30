@@ -7,6 +7,7 @@ import { Terminal } from '@xterm/xterm'
 import { createContext, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { useBaseDeps } from '../../app/deps'
+import { SplitHandle } from '../../components/SplitHandle'
 import { Button } from '../../components/ui/button'
 import { hasTerminalTabs } from '../../lib/defaultWorkspace'
 import { newOrigin } from '../../lib/sharedState'
@@ -18,6 +19,7 @@ import { useUiStore } from '../../store/ui'
 import type { UiState } from '../../store/ui'
 import { LAUNCH_DELAY_MS, dropLaunch, isLaunchCancelled, looksLikeAuthPrompt, markLaunched, takeLaunch } from '../agents/launchQueue'
 import { muteTerminalActivity, notePtySize, noteTerminalInput } from '../agents/useAgentTracker'
+import { OpenPreviewContext } from '../files/filePreview'
 import { PaneAgentStrip } from '../agents/AgentBadge'
 import { CLIPBOARD_KEYS, EDIT_KEYS, MOUSE_KEYS, PANE_KEYS, TERMINAL_EXIT_HINT, createTerminalKeyHandler } from './keys'
 import { attachLinks } from './links'
@@ -26,7 +28,7 @@ import { ReconnectNotice } from './ReconnectNotice'
 import { TerminalKeyBar, registerTerminalInput, useNarrow, useTouch } from './TerminalKeyBar'
 import { killPaneTerminal, paneSeq } from './endPanes'
 import { activeTabOf, effectivePane, isPaneTree, layoutPanes, leafIds, selectedTabId, tabList } from './panes'
-import type { PaneNode } from './panes'
+import type { PaneDivider, PaneNode } from './panes'
 import { newTerminalButtonId, tabDomIds } from './tabIds'
 import { TerminalTabsBar } from './TerminalTabsBar'
 import { registerTerminalText } from './terminalText'
@@ -44,7 +46,7 @@ export type TerminalSessionSpec = { issueId: string; cwd: string; remote?: { hos
  */
 function paneRole(issueId: string, paneId: string) {
   const first = useUiStore.getState().firstPane(issueId)
-  return { primary: first === null || first === paneId, seq: paneSeq(paneId) }
+  return { primary: first === null || first === paneId, seq: paneSeq(paneId), issueId }
 }
 
 /** 터미널 크기를 가져온 뒤 입력을 넣기까지 두는 틈 — 크기 변경과 입력이 겹치면 셸이 그 입력을 잃는다 */
@@ -342,7 +344,9 @@ type TabPanesProps = {
 function TabPanes({ spec, node, focused, active, hintId, onExit, onLastClose, singlePane, describedBy }: TabPanesProps) {
   const focusPane = useUiStore((s) => s.focusPane)
   const narrow = useNarrow()
-  const rects = layoutPanes(node)
+  const [draft, setDraft] = useState<{ id: string; ratio: number } | null>(null)
+  const dividers: PaneDivider[] = []
+  const rects = layoutPanes(node, undefined, dividers, draft)
   const multiple = rects.length > 1
   // Why: 좁은 화면(휴대폰)·답변 모드에서는 한 번에 한 패널만 크게 보인다(좁은 화면은 위의 번호 버튼으로 바꾼다). 가려진 패널의 터미널도 그대로 살아 있다
   const single = narrow || singlePane
@@ -365,6 +369,17 @@ function TabPanes({ spec, node, focused, active, hintId, onExit, onLastClose, si
           ))}
         </div>
       )}
+      {active && !single && dividers.map(({ id, ...divider }, index) => (
+        <SplitHandle
+          key={`split-${id}`}
+          {...divider}
+          label={`터미널 ${divider.dir === 'row' ? '좌우' : '상하'} 크기 조절 ${index + 1}`}
+          resize={(ratio, commit) => {
+            setDraft(commit ? null : { id, ratio })
+            if (commit) useUiStore.getState().resizePane(spec.issueId, id, ratio)
+          }}
+        />
+      ))}
       {rects.map((r) => (
         <div
           key={r.id}
@@ -460,6 +475,7 @@ function TerminalSession({
   const reconnectButton = useRef<HTMLButtonElement>(null)
   const noticeId = useId()
   /** 마지막 연결 상태 이벤트를 받을 때(화면이 바뀌기 전) 포커스가 있던 곳 — 실패 안내로 바뀌거나 안내가 사라질 때 쓴다 */
+  const preview = useContext(OpenPreviewContext)
   const linkFocus = useRef<'terminal' | 'notice' | null>(null)
   const link = usePtyLink(tauri, (e) => {
     const focused = document.activeElement
@@ -497,7 +513,10 @@ function TerminalSession({
     // ssh 원격의 프로그램은 이 PC 의 브라우저·클립보드를 쓸 수 없다(#76) — 링크는 Ctrl+클릭으로 이 화면에서 열고,
     // 프로그램의 복사(OSC 52)는 이 화면의 클립보드에 쓴다. 둘 다 t.dispose() 때 함께 풀린다.
     // 지난 출력을 다시 그릴 때의 옛 복사는 버린다 — 지금 클립보드를 옛 내용으로 덮어쓰지 않게
-    attachLinks(t, (url) => void tauri.openUrl(url).catch(() => undefined))
+    attachLinks(t, (url) => void tauri.openUrl(url).catch(() => undefined), preview ? {
+      root: spec.cwd,
+      open: (file) => preview({ root: spec.cwd, scope: spec.issueId }, file),
+    } : undefined)
     attachOsc52(t, (text) => {
       if (!replaying) copyText(text)
     })
@@ -594,6 +613,14 @@ function TerminalSession({
       takeOver()
     }
     t.textarea?.addEventListener('focus', onFocus)
+    // Why: xterm은 조합 시작 당시 입력란의 끝부터 읽는다. 방향키로 숨은 커서가 앞에 남으면 마지막 음절이 다시 전송된다.
+    const syncImeCaret = () => {
+      const field = t.textarea
+      if (!field) return
+      const end = field.value.length
+      if (field.selectionStart !== end || field.selectionEnd !== end) field.setSelectionRange(end, end)
+    }
+    t.textarea?.addEventListener('compositionstart', syncImeCaret, true)
     // 사용자가 직접 넣은 입력(키·붙여넣기)의 에코를 에이전트의 출력으로 세지 않게 알린다.
     // xterm 이 프로그램의 질의에 자동으로 답하는 것(포커스·마우스·커서 위치 보고)은 입력으로 치지 않는다
     const onUserInput = () => noteTerminalInput(paneId)
@@ -893,6 +920,7 @@ function TerminalSession({
     return () => {
       disposed = true
       t.textarea?.removeEventListener('focus', onFocus)
+      t.textarea?.removeEventListener('compositionstart', syncImeCaret, true)
       t.textarea?.removeEventListener('compositionend', onCompositionEnd)
       t.textarea?.removeEventListener('paste', onUserInput)
       unregisterInput()
@@ -913,7 +941,7 @@ function TerminalSession({
       term.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 는 바뀌지 않는 ref 다(attachLink·setLinkId·linkRef 도 바뀌지 않는다)
-  }, [tauri, spec.cwd, spec.issueId, remoteHost, remoteTmux, paneId, hintId, gen, attachLink, setLinkId, linkRef, resetLink])
+  }, [tauri, preview, spec.cwd, spec.issueId, remoteHost, remoteTmux, paneId, hintId, gen, attachLink, setLinkId, linkRef, resetLink])
 
   // 보이는 동안만 WebGL 로 그린다. 이슈·패널마다 터미널이 숨은 채 살아 있어 모두 켜 두면 페이지당 WebGL context 상한
   // (Chromium 약 16개)을 넘고, 넘친 만큼 오래된 터미널의 context 가 끊긴다. 숨은 동안은 DOM 렌더러로 둔다

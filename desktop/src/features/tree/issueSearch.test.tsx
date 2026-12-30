@@ -18,7 +18,6 @@ import { createFakeApi, createFakeGitHub, deferred } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
 import { WorktreeProvider } from '../issue/useWorktree'
 import { ISSUE_SEARCH_MIN, matchesIssue } from './issueSearch'
-import { ISSUE_SEARCH_DEBOUNCE_MS } from './useTree'
 
 const ORG = { login: 'my-org', kind: 'org' as const, avatarUrl: null }
 const REPO = { owner: 'my-org', name: 'widgets', defaultBranch: 'main' }
@@ -29,7 +28,7 @@ const many = (n: number) => Array.from({ length: n }, (_, i) => issue(i + 1, `Ta
 beforeEach(() => {
   useSessionStore.setState(useSessionStore.getInitialState(), true)
   useSessionStore.setState({ token: 'tok', status: 'online', me: { id: 'usr_x', githubLogin: 'octocat', avatarUrl: null } })
-  useUiStore.setState({ expanded: {}, selectedIssueId: null, tab: 'terminal', worktreePathMap: {}, terminalIds: {}, treeAgentsOnly: false })
+  useUiStore.setState({ expanded: {}, selectedIssueId: null, tab: 'terminal', worktreePathMap: {}, terminalIds: {} })
   useSetupStore.setState({ targets: {}, open: {}, script: {}, logs: {} })
 })
 
@@ -99,14 +98,14 @@ describe('이슈 검색', () => {
     await user.type(box, 'LOGIN')
     expect(rows()).toEqual(['42'])
     // 결과 수는 GitHub 조회가 끝난 뒤에 알린다
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('검색 결과 1개'))
+    await waitFor(() => expect(screen.getByRole('status', { name: '검색 결과' })).toHaveTextContent('검색 결과 1개'))
     await user.clear(box)
     await user.type(box, '#1')
     // 번호에 1 이 들어간 이슈(#10, #1) — ★기타와 #42 는 빠진다
     expect(rows()).toEqual(['10', '1'])
     await user.clear(box)
     expect(rows()).toHaveLength(ISSUE_SEARCH_MIN + 2)
-    expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    expect(screen.getByRole('status', { name: '검색 결과' })).toBeEmptyDOMElement()
   })
 
   it('결과가 없으면 알리고 [이슈 등록] 은 남긴다 · Esc 로 검색어를 지운다', async () => {
@@ -121,16 +120,11 @@ describe('이슈 검색', () => {
     expect(rows()).toHaveLength(ISSUE_SEARCH_MIN + 2)
   })
 
-  it('찾은 결과에서도 작업 중인 이슈가 위에 온다 · "에이전트가 있는 이슈만" 과 함께 건다', async () => {
+  it('찾은 결과에서도 작업 중인 이슈가 위에 온다', async () => {
     useUiStore.setState({ worktreePathMap: { 'my-org/widgets#3': { path: '/w/3', branch: 'issue/3' } } })
     const user = await renderTree([...many(ISSUE_SEARCH_MIN), issue(13, 'Task 13'), issue(30, 'Task 30')])
     await user.type(screen.getByTestId('issue-search'), '3')
     expect(rows()).toEqual(['3', '30', '13'])
-    // 에이전트가 도는 이슈가 없으면 검색 결과도 없다
-    useUiStore.setState({ treeAgentsOnly: true })
-    await waitFor(() => expect(rows()).toEqual([]))
-    // 무엇이 가렸는지 알린다(검색어가 아니라 에이전트 필터)
-    expect(screen.getByText('에이전트가 도는 이슈 중 검색 결과 없음')).toBeInTheDocument()
   })
 })
 
@@ -147,7 +141,7 @@ describe('목록에 없는 이슈를 GitHub 에서 찾는다 (#83)', () => {
     await waitFor(() => expect(rows()).toEqual(['3', '901', '900']))
     expect(searchIssues).toHaveBeenCalledTimes(1)
     expect(searchIssues).toHaveBeenCalledWith('my-org', 'widgets', 'Far')
-    expect(screen.getByRole('status')).toHaveTextContent('검색 결과 3개')
+    expect(screen.getByRole('status', { name: '검색 결과' })).toHaveTextContent('검색 결과 3개')
     expect(screen.queryByText('GitHub 에서 찾는 중…')).not.toBeInTheDocument()
   })
 
@@ -191,12 +185,4 @@ describe('목록에 없는 이슈를 GitHub 에서 찾는다 (#83)', () => {
     await waitFor(() => expect(rows()).toEqual(['11', '901', '900']))
   })
 
-  it('"에이전트가 있는 이슈만" 이 켜져 있으면 GitHub 에 묻지 않는다', async () => {
-    useUiStore.setState({ treeAgentsOnly: true, selectedIssueId: 'my-org/widgets#1' })
-    const user = await renderTree(loaded, { searchIssues: async () => far })
-    await user.type(screen.getByTestId('issue-search'), 'far')
-    expect(await screen.findByText('에이전트가 도는 이슈 중 검색 결과 없음')).toBeInTheDocument()
-    await new Promise((r) => setTimeout(r, ISSUE_SEARCH_DEBOUNCE_MS + 100))
-    expect(user.github.searchIssues).not.toHaveBeenCalled()
-  })
 })

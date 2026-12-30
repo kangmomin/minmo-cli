@@ -32,6 +32,9 @@ import { IssueTakerDialog } from '../taker/IssueTakerDialog'
 import { useTakerStore } from '../taker/takerStore'
 import { useTakerActions } from '../taker/useIssueTaker'
 import { IssueRow } from './IssueRow'
+import { useRepoDrag } from './repoOrder'
+import type { RepoList } from './repoOrder'
+import { SessionButtons } from './SessionButtons'
 import { ISSUE_SEARCH_MIN, matchesIssue } from './issueSearch'
 import { NewTaskDialog } from './LocalRepoDialogs'
 import { NewIssueDialog } from './NewIssueDialog'
@@ -45,6 +48,7 @@ import type { TreeIssue } from './useTree'
 
 export interface RepoNodeProps {
   repo: GitHubRepo
+  list?: RepoList
   /** 표시 목록에서 뺐지만 로컬 worktree 가 있어 보여 주는 저장소 */
   hidden?: boolean
   onOpenSettings(scope: SettingsScope, preview: PreviewIssue | null): void
@@ -81,15 +85,16 @@ function RepoHostBadge({ label }: { label: string }) {
 }
 
 /** 연결 호스트에 아직 닿지 않은 저장소 — 이름·상태와 프로젝트 설정(연결 호스트 바꾸기)만 보인다 */
-function PendingRepoNode({ repo, onOpenSettings, alias, status }: RepoNodeProps & { alias: string; status: HostStatus }) {
+function PendingRepoNode({ repo, list, onOpenSettings, alias, status }: RepoNodeProps & { alias: string; status: HostStatus }) {
+  const drag = useRepoDrag(list, `${repo.owner}/${repo.name}`)
   const label = useRepoShortName(repo.owner, repo.name)
   const fullName = useRepoFullNameIfNicknamed(repo.owner, repo.name)
   const openSettings = () =>
     onOpenSettings({ kind: 'project', owner: repo.owner, repo: repo.name }, { owner: repo.owner, repo: repo.name, key: 'etc', number: null, title: '' })
   return (
     <div data-testid={`repo-pending-${repo.owner}/${repo.name}`}>
-      <div className="group flex items-center">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-1 py-1 text-sm text-muted-foreground">
+      <div {...drag.header} className="group flex items-center rounded data-[dragging]:opacity-50 data-[repo-over]:bg-accent data-[repo-over]:ring-1 data-[repo-over]:ring-primary">
+        <div {...drag.handle} tabIndex={list ? 0 : undefined} className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-1 py-1 text-sm text-muted-foreground">
           <ChevronRightIcon className="size-3.5 shrink-0 opacity-40" />
           <FolderGit2Icon className="size-3.5 shrink-0" />
           <span className={nameSlot}>
@@ -116,9 +121,10 @@ function PendingRepoNode({ repo, onOpenSettings, alias, status }: RepoNodeProps 
   )
 }
 
-function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: RepoNodeProps & { bound?: boolean }) {
+function RepoNodeBody({ repo, list, hidden = false, onOpenSettings, bound = false }: RepoNodeProps & { bound?: boolean }) {
   const { api, tauri, home, platform } = useDeps()
   const host = useHost()
+  const drag = useRepoDrag(list, `${repo.owner}/${repo.name}`)
   const worktreeId = host.issueId
   const baseRepo = useHostsStore((s) => baseRepoOf(s, host.id, repo.owner, repo.name))
   const baseDir = useHostsStore((s) => baseDirOf(s, host.id))
@@ -127,10 +133,13 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
   // 로컬 저장소(GitHub 아님): 이슈 대신 앱 안의 작업을 쓰고, 폴더 자체가 기준 저장소다
   const local = isLocalOwner(repo.owner)
   const localRepo = useReposStore((s) => (local ? s.local[repo.name] : undefined))
+  const plain = !!localRepo?.plain
   const added = useReposStore((s) => !local && s.added.some((a) => a.toLowerCase() === `${repo.owner}/${repo.name}`.toLowerCase()))
   // 별칭이 있으면 별칭, 없으면 폴더명(로컬)·저장소 이름 — 경로 템플릿 {alias} 의 값이기도 하다
   const label = useRepoShortName(repo.owner, repo.name)
   const fullName = useRepoFullNameIfNicknamed(repo.owner, repo.name)
+  const [removeError, setRemoveError] = useState<string | null>(null)
+  const [removing, setRemoving] = useState(false)
   const [dialog, setDialog] = useState<null | 'task' | 'remove' | 'issue' | 'taker'>(null)
   const taker = useTakerActions() !== null && !local
   const takerOn = useTakerStore((s) => s.repos[repoKey(repo.owner, repo.name)]?.enabled === true)
@@ -151,12 +160,10 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
     [issues.issues, map, repo.owner, repo.name, worktreeId],
   )
   const hasAnyWorktree = entries.some(([, e]) => e !== undefined)
-  // "에이전트가 있는 이슈만" 필터 — 켜면 터미널에서 에이전트가 도는 이슈만 남긴다
-  const agentsOnly = useUiStore((s) => s.treeAgentsOnly)
   // "상태 순 정렬"(#98) — 켜면 입력 대기 → 끝남 → 작업 중 → 대기 중 → 에이전트 없음 순으로 놓는다
   const sortByStatus = useUiStore((s) => s.treeSortByStatus)
   // 줄마다의 상태만 구독한다(useShallow) — 에이전트가 출력할 때마다 panes 가 바뀌어도 상태가 그대로면 다시 그리지 않는다
-  const watchAgents = expanded && (agentsOnly || sortByStatus)
+  const watchAgents = expanded && sortByStatus
   const entryStatuses = useAgentStore(
     useShallow((s) => {
       if (!watchAgents) return null
@@ -164,24 +171,19 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
       return entries.map(([i]) => byIssue.get(worktreeId(repo.owner, repo.name, i.key)) ?? null)
     }),
   )
-  // 정렬만 켰을 때는 선택이 바뀌어도 다시 계산하지 않게 agentsOnly 일 때만 선택 이슈를 본다
-  const keepId = agentsOnly ? selectedId : null
   const agentEntries = useMemo(() => {
     if (!entryStatuses) return entries
-    let ranked = entries.map((entry, idx) => ({ entry, status: entryStatuses[idx] }))
-    // 지금 보고 있는 이슈는 에이전트가 없어도 남긴다(누른 줄이 사라지지 않게)
-    if (agentsOnly) ranked = ranked.filter(({ entry: [i], status }) => status !== null || worktreeId(repo.owner, repo.name, i.key) === keepId)
+    const ranked = entries.map((entry, idx) => ({ entry, status: entryStatuses[idx] }))
     // sort 는 안정 정렬 — 같은 상태 안에서는 기존 순서(worktree 먼저, 최신 번호 순)를 지킨다
     if (sortByStatus) ranked.sort((a, b) => statusRank(a.status) - statusRank(b.status))
     return ranked.map(({ entry }) => entry)
-  }, [entryStatuses, agentsOnly, sortByStatus, entries, keepId, repo.owner, repo.name, worktreeId])
+  }, [entryStatuses, sortByStatus, entries])
   // 이슈 검색(번호·제목) — 이슈가 많은 저장소에서만 칸을 보인다. 검색어가 남아 있으면 이슈가 줄어도 칸을 둔다(지울 수 있게)
   const [search, setSearch] = useState('')
   const searching = search.trim() !== ''
   const searchable = entries.length - 1 > ISSUE_SEARCH_MIN || searching
-  // 목록 상한 밖의 이슈는 GitHub 에서 찾는다(#83). 에이전트 필터가 켜져 있으면 묻지 않는다 — 불러오지 않은 이슈에는 에이전트가 없다
   const queryClient = useQueryClient()
-  const remote = useIssueSearch(repo.owner, repo.name, search, expanded && !local && !agentsOnly)
+  const remote = useIssueSearch(repo.owner, repo.name, search, expanded && !local)
   const remoteKeys = useMemo(() => new Set(remote.issues.map((i) => String(i.number))), [remote.issues])
   // GitHub 이 찾은 이슈는 목록 안 검색(부분 문자열)과 맞지 않아도 남긴다 — 누른 뒤 목록 캐시로 옮겨 가도 줄이 사라지지 않게
   const shownEntries = searching ? agentEntries.filter(([i]) => matchesIssue(i, search) || remoteKeys.has(i.key)) : agentEntries
@@ -234,10 +236,23 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
   const noOrigin = useQuery({
     queryKey: queryKeys.gitOrigin(host.id, localRepo?.path ?? ''),
     queryFn: () => lacksOrigin(tauri.gitRun, localRepo!.path),
-    enabled: localRepo !== undefined,
+    enabled: localRepo !== undefined && !plain,
   })
-  const canPublish = localRepo !== undefined && (noOrigin.data === true || localRepo.publish !== undefined)
-  const remove = () => (local ? setDialog('remove') : useReposStore.getState().removeGitHub(repo.owner, repo.name))
+  const canPublish = !plain && localRepo !== undefined && (noOrigin.data === true || localRepo.publish !== undefined)
+  const groupId = list?.type === 'group' ? list.id : null
+  const removeLabel = groupId ? '그룹에서 빼기' : '목록에서 제거'
+  const remove = () => {
+    if (groupId) {
+      const store = useReposStore.getState()
+      const group = store.groups[groupId]
+      const full = repoKey(repo.owner, repo.name)
+      if (group) store.saveGroup(groupId, { ...group, repos: group.repos.filter((r) => r.toLowerCase() !== full) })
+      return
+    }
+    setRemoveError(null)
+    if (local) setDialog('remove')
+    else useReposStore.getState().removeGitHub(repo.owner, repo.name)
+  }
 
   const etcPreview: PreviewIssue = { owner: repo.owner, repo: repo.name, key: 'etc', number: null, title: '' }
   const firstIssue = issues.issues.find((i) => i.number !== null)
@@ -248,11 +263,12 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
 
   return (
     <div>
-      <div className="group flex items-center">
+      <div {...drag.header} className="group flex items-center rounded data-[dragging]:opacity-50 data-[repo-over]:bg-accent data-[repo-over]:ring-1 data-[repo-over]:ring-primary">
         <ContextMenu>
           <ContextMenuTrigger asChild>
             <button
               type="button"
+              {...drag.handle}
               data-testid={`repo-node-${repo.owner}/${repo.name}`}
               aria-expanded={expanded}
               aria-controls={childrenId}
@@ -291,12 +307,12 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
             {!local && <ContextMenuItem onSelect={() => setDialog('issue')}>이슈 등록…</ContextMenuItem>}
             {taker && <ContextMenuItem onSelect={() => setDialog('taker')}>이슈 테이커…</ContextMenuItem>}
             {!local && <ContextMenuItem onSelect={() => setBaseOpen(true)}>기준 저장소 폴더…</ContextMenuItem>}
-            {local && <ContextMenuItem onSelect={() => setDialog('task')}>작업 추가…</ContextMenuItem>}
+            {local && !plain && <ContextMenuItem onSelect={() => setDialog('task')}>작업 추가…</ContextMenuItem>}
             {canPublish && <ContextMenuItem onSelect={() => openPublish(repo.name)}>GitHub 에 올리기…</ContextMenuItem>}
-            {(local || added) && <ContextMenuItem onSelect={remove}>목록에서 제거</ContextMenuItem>}
+            {(groupId || local || added) && <ContextMenuItem onSelect={remove}>{removeLabel}</ContextMenuItem>}
           </ContextMenuContent>
         </ContextMenu>
-        {local ? (
+        {plain ? null : local ? (
           <Button
             size="icon-sm"
             variant="ghost"
@@ -343,7 +359,7 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
             <BotIcon className="size-3.5" />
           </Button>
         )}
-        {(local || added) && (
+        {(groupId || local || added) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -358,7 +374,7 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               {canPublish && <DropdownMenuItem onSelect={() => openPublish(repo.name)}>GitHub 에 올리기…</DropdownMenuItem>}
-              <DropdownMenuItem onSelect={remove}>목록에서 제거</DropdownMenuItem>
+              <DropdownMenuItem onSelect={remove}>{removeLabel}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -386,19 +402,27 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
               <DialogHeader>
                 <DialogTitle>목록에서 제거 — {label}</DialogTitle>
                 <DialogDescription>
-                  이 앱의 목록에서만 뺍니다. 폴더({localRepo?.path})와 브랜치·작업 폴더는 지우지 않습니다. 앱 안의 작업 목록(번호·제목)은 사라지며, 폴더를 다시 열어도 돌아오지 않습니다.
+                  이 앱의 목록에서만 뺍니다. 폴더({localRepo?.path})와 브랜치·작업 폴더는 지우지 않습니다. 열어 둔 터미널이 종료되고 앱의 작업 목록과 세션 이름은 사라집니다.
                 </DialogDescription>
               </DialogHeader>
+              {removeError && <p role="alert" className="text-sm text-destructive">{removeError}</p>}
               <DialogFooter>
                 <Button variant="outline" onClick={() => setDialog(null)}>
                   취소
                 </Button>
                 <Button
                   variant="destructive"
-                  disabled={isPublishing(repo.name)}
-                  onClick={() => {
-                    setDialog(null)
-                    unregisterLocalRepo(repo.name, tauri.ptyKill)
+                  disabled={removing || isPublishing(repo.name)}
+                  onClick={async () => {
+                    setRemoving(true)
+                    try {
+                      await unregisterLocalRepo(repo.name, tauri)
+                      setDialog(null)
+                    } catch (e) {
+                      setRemoveError(e instanceof Error ? e.message : String(e))
+                    } finally {
+                      setRemoving(false)
+                    }
                   }}
                 >
                   제거
@@ -411,6 +435,7 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
       <div id={childrenId} hidden={!expanded}>
         {expanded && (
           <div className="ml-4 border-l pl-1">
+            <SessionButtons owner={repo.owner} repo={repo.name} plain={plain} />
             {issues.isError && (
               <div className="flex items-center gap-2 px-2 py-1 text-xs text-destructive">
                 <span className="flex-1">{githubErrorMessage(issues.error)}</span>
@@ -443,14 +468,13 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
             )}
             {/* 결과 수는 스크린 리더에만 알린다. live region 은 결과가 바뀌기 전에 있어야 변화가 읽힌다 */}
             {searchable && (
-              <p role="status" className="sr-only">
+              <p role="status" aria-label="검색 결과" className="sr-only">
                 {searching && !remote.pending ? `검색 결과 ${shownCount}개` : ''}
               </p>
             )}
             {searching && !issues.isLoading && !remote.pending && !remote.error && shownCount === 0 && (
-              <div className="px-2 py-1 text-xs text-muted-foreground">{agentsOnly ? '에이전트가 도는 이슈 중 검색 결과 없음' : '검색 결과 없음'}</div>
+              <div className="px-2 py-1 text-xs text-muted-foreground">검색 결과 없음</div>
             )}
-            {agentsOnly && !searching && !issues.isLoading && shownEntries.length === 0 && <div className="px-2 py-1 text-xs text-muted-foreground">에이전트가 도는 이슈 없음</div>}
             {rows.map(({ issue, entry, source }) => (
               <IssueRow
                 key={issue.key}
@@ -474,14 +498,14 @@ function RepoNodeBody({ repo, hidden = false, onOpenSettings, bound = false }: R
                 </Button>
               </div>
             )}
-            <button
+            {!plain && <button
               type="button"
               data-testid={local ? 'add-task' : 'add-issue'}
               onClick={() => setDialog(local ? 'task' : 'issue')}
               className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-sm text-muted-foreground hover:bg-accent"
             >
               <PlusIcon className="size-3.5" /> {local ? '작업 추가' : '이슈 등록'}
-            </button>
+            </button>}
           </div>
         )}
       </div>
