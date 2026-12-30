@@ -13,7 +13,7 @@ import type { DirEntry } from '../../lib/tauri'
 import { cn } from '../../lib/utils'
 import { useUiStore } from '../../store/ui'
 import { relatedFileScopes } from './relatedFileScopes'
-import { imageType, MovePreviewContext, OpenPreviewContext } from './filePreview'
+import { imageType, MovePreviewContext, OpenPreviewContext, previewFormat } from './filePreview'
 import type { CodeEditorProps } from './CodeEditor'
 import {
   eolOf,
@@ -241,7 +241,8 @@ export function FilesTab({ root, scope }: FilesTabProps) {
         <div className="min-h-0 flex-1 overflow-auto p-1" role="tree" aria-label="파일">
           <DirRows rel="" depth={0} dirs={dirs} expanded={expanded} selected={selected} openRel={openRel} onToggle={toggle} onSelect={setSelected} onOpen={(rel) => {
             const image = imageType(rel)
-            if (preview && image && image !== 'image/svg+xml' && !fileDrafts.get(scope, rel)) preview({ root, scope }, { rel })
+            const binary = (image && image !== 'image/svg+xml') || previewFormat(rel) === 'pdf'
+            if (preview && binary && !fileDrafts.get(scope, rel)) preview({ root, scope }, { rel })
             else openFile(rel)
           }} />
         </div>

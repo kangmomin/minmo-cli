@@ -5,7 +5,13 @@ describe('파일 미리보기', () => {
   it('마지막 확장자만 대소문자 구분 없이 인식한다', () => {
     for (const ext of ['md', 'MARKDOWN', 'Mdx']) expect(previewFormat('docs/note.' + ext)).toBe('markdown')
     for (const ext of ['json', 'csv', 'tsv']) expect(previewFormat('data.' + ext.toUpperCase())).toBe(ext)
-    for (const file of ['md', 'a.md.txt', 'a.csv/b', 'a.html']) expect(previewFormat(file)).toBeNull()
+    for (const file of ['md', 'a.md.txt', 'a.csv/b', 'a.html.bak']) expect(previewFormat(file)).toBeNull()
+    for (const ext of ['html', 'htm']) expect(previewFormat('page.' + ext.toUpperCase())).toBe('html')
+    for (const ext of ['yaml', 'yml']) expect(previewFormat('settings.' + ext)).toBe('yaml')
+    for (const ext of ['pdf', 'xml', 'toml']) expect(previewFormat('doc.' + ext.toUpperCase())).toBe(ext)
+    for (const ext of ['js', 'jsx', 'cjs', 'mjs', 'ts', 'tsx', 'cts', 'mts', 'css', 'scss', 'vue', 'svelte', 'go', 'rs', 'py']) {
+      expect(previewFormat('file.' + ext)).toBe('code')
+    }
   })
 
   it('문서 기준 상대 링크는 작업 폴더 안에서만 상위 폴더로 이동한다', () => {

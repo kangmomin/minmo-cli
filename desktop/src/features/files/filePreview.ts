@@ -29,6 +29,12 @@ export function imageType(rel: string): string | null {
 
 export function previewFormat(rel: string) {
   if (/\.(?:md|markdown|mdx)$/i.test(rel)) return 'markdown'
+  if (/\.html?$/i.test(rel)) return 'html'
+  if (/\.pdf$/i.test(rel)) return 'pdf'
+  if (/\.ya?ml$/i.test(rel)) return 'yaml'
+  if (/\.toml$/i.test(rel)) return 'toml'
+  if (/\.xml$/i.test(rel)) return 'xml'
+  if (/\.(?:[cm]?[jt]s|[jt]sx|s?css|vue|svelte|py|go|rs)$/i.test(rel)) return 'code'
   if (/\.json$/i.test(rel)) return 'json'
   if (/\.csv$/i.test(rel)) return 'csv'
   if (/\.tsv$/i.test(rel)) return 'tsv'

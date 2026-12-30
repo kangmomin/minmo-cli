@@ -187,3 +187,82 @@ test('탭 간격과 분할 크기를 조절해도 터미널이 다시 시작되�
   const restored = await openSettings(page, '모양')
   await expect(restored.getByRole('slider', { name: '탭 간격' })).toHaveValue('5')
 })
+
+async function seedAndSelect(page: Page, file: string, contents: Record<string, string>) {
+  await page.evaluate((data) => {
+    const root = JSON.parse(localStorage.getItem('minmo-ui')!).state.worktreePathMap['my-org/widgets#42'].path
+    window.__MINMO_MOCK__!.seedFolder(root, data)
+  }, contents)
+  await page.getByRole('tab', { name: '파일', exact: true }).click()
+  await page.getByTestId('file-row-' + file).click()
+}
+
+test('HTML은 로컬 스타일과 이미지를 적용하고 스크립트와 외부 요청은 차단한다', async ({ page }) => {
+  const attempts: string[] = []
+  await page.route('https://external.invalid/**', (route) => {
+    attempts.push(route.request().url())
+    return route.abort()
+  })
+  await seedAndSelect(page, 'page.html', {
+    'page.html': [
+      '<!doctype html><html lang="ko"><head><meta http-equiv="refresh" content="0;url=https://external.invalid/go">',
+      '<link rel="stylesheet" href="./styles/main.css?v=3"><style>@import "https://external.invalid/bad.css"; h1 {font-size:22px}</style>',
+      '</head><body onload="document.body.remove()"><h1>로컬 문서</h1>',
+      '<script>document.querySelector("h1").remove()</script><img alt="아이콘" src="./images/example.png">',
+      '<a href="https://external.invalid/">링크</a><img src="https://external.invalid/image.png"><iframe src="https://external.invalid/frame"></iframe></body></html>',
+    ].join(''),
+    'styles/main.css': 'h1{color:rgb(14,80,134);background-image:url(../images/example.png)}',
+  })
+  await page.getByRole('button', { name: '사이드 탭에서 미리보기' }).click()
+  const preview = side(page)
+  const frame = preview.frameLocator('iframe')
+  const title = frame.getByRole('heading', { name: '로컬 문서' })
+  await expect(title).toHaveCSS('color', 'rgb(14, 80, 134)')
+  await expect(title).toHaveCSS('font-size', '22px')
+  await expect(title).toHaveCSS('background-image', /data:image\/png;base64/)
+  await expect.poll(() => frame.getByAltText('아이콘').evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBe(1)
+  await expect(preview.locator('iframe')).toHaveAttribute('sandbox', '')
+  await expect(frame.locator('script,iframe,[onload],a[href]')).toHaveCount(0)
+  expect(attempts).toEqual([])
+  await preview.getByRole('button', { name: '원문 보기' }).click()
+  await expect(preview.locator('code')).toContainText('<h1>로컬 문서</h1>')
+  await preview.getByRole('button', { name: '서식 보기' }).click()
+  await expect(title).toBeVisible()
+})
+
+test('코드 미리보기에서 구문을 강조하고 편집은 차단한다', async ({ page }) => {
+  await seedAndSelect(page, 'sample.ts', { 'sample.ts': 'const label: string = "테스트"' })
+  await page.getByRole('button', { name: '사이드 탭에서 미리보기' }).click()
+  const preview = side(page)
+  const code = preview.locator('.cm-content')
+  await expect(code).toHaveAttribute('contenteditable', 'false')
+  await expect(code.locator('span').first()).toHaveText('const')
+  await expect(page.getByTestId('files-tab').locator('.cm-content')).toHaveAttribute('contenteditable', 'true')
+  await preview.getByRole('button', { name: '원문 보기' }).click()
+  await expect(preview.locator('code')).toHaveText('const label: string = "테스트"')
+})
+
+test('PDF 두 페이지를 그려 넘기고 확대한다', async ({ page }) => {
+  const print = await page.context().newPage()
+  await print.setContent(
+    '<style>@page{size:200px 240px;margin:0} body{margin:0} div{height:240px}</style><div style="background:red">one</div><div style="background:blue">two</div>',
+  )
+  const pdf = await print.pdf({ preferCSSPageSize: true, printBackground: true })
+  await print.close()
+  await seedAndSelect(page, 'sample.pdf', { 'sample.pdf': pdf.toString('base64') })
+  const preview = side(page)
+  const pixel = () =>
+    preview
+      .locator('canvas')
+      .evaluate((el: HTMLCanvasElement) => Array.from(el.getContext('2d')!.getImageData(el.width / 2, el.height / 2, 1, 1).data))
+  await expect(preview.locator('canvas')).toBeVisible({ timeout: 10000 })
+  await expect.poll(pixel).toEqual([255, 0, 0, 255])
+  await preview.getByRole('button', { name: '다음' }).click()
+  await expect.poll(pixel).toEqual([0, 0, 255, 255])
+  await expect(preview.getByRole('button', { name: '다음' })).toBeDisabled()
+  await preview.getByRole('button', { name: 'PDF 확대' }).click()
+  await expect(preview.getByRole('button', { name: 'PDF 너비 맞춤' })).toHaveText('125%')
+  await preview.getByRole('button', { name: '이전' }).click()
+  await expect.poll(pixel).toEqual([255, 0, 0, 255])
+  await expect(preview.getByRole('button', { name: '원문 보기' })).toHaveCount(0)
+})

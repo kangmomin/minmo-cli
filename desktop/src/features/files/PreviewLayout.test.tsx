@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { useContext } from 'react'
 import { describe, expect, it } from 'vitest'
 
+import type { TauriApi } from '../../lib/tauri'
 import { createFakeTauri } from '../../test/fakes'
 import { makeDeps, renderWithDeps } from '../../test/render'
 import { OpenPreviewContext } from './filePreview'
@@ -13,10 +14,11 @@ function OpenFile({ rel }: { rel: string }) {
   return <button onClick={() => open(location, { rel })}>파일 열기</button>
 }
 
-function show(rel: string, text: string) {
+function show(rel: string, text: string, overrides: Partial<TauriApi> = {}) {
   const files: Record<string, string> = { [rel]: text }
   const { tauri } = createFakeTauri({
     readTextFile: async (_root, path) => ({ content: files[path], version: 'v1' }),
+    ...overrides,
   })
   const { container } = renderWithDeps(
     <PreviewLayout location={location}>
@@ -135,5 +137,72 @@ describe('사이드 미리보기 서식', () => {
     show('notes.txt', '# 원문')
     expect(await screen.findByText('# 원문')).toBeVisible()
     expect(screen.queryByRole('button', { name: '원문 보기' })).toBeNull()
+  })
+})
+
+describe('문서와 설정 파일 미리보기', () => {
+  it.each([
+    ['config.yml', 'server:\n  port: 1234\n  features: [first, second]', 'YAML', ['server', 'port', '1234', '"first"', '"second"']],
+    ['config.yaml', 'id: 9007199254740993\n---\nenabled: false', 'YAML', ['id', '9007199254740993', 'false']],
+    ['Cargo.toml', '[package]\nname = "minmo"\nversion = 9007199254740993', 'TOML', ['package', 'name', '"minmo"', '9007199254740993']],
+    ['data.XML', '<root id="3"><item>하나</item><item>둘</item></root>', 'XML', ['root', '@id', '"3"', '"하나"', '"둘"']],
+  ] as const)('%s의 중첩된 구조와 값을 표시한다', async (rel, text, format, contents) => {
+    const { container } = show(rel, text)
+    const list = await screen.findByRole('list', { name: format + ' 구조' }, { timeout: 3000 })
+    for (const value of contents) expect(list).toHaveTextContent(value)
+    expect(list.querySelector('details')).toHaveAttribute('open')
+    click('원문 보기')
+    expect(container.querySelector('code')?.textContent).toBe(text)
+  })
+
+  it.each([
+    ['config.yml', 'invalid: ['],
+    ['loop.yml', 'loop: &loop [*loop]'],
+    ['keys.yaml', '? {x: y}\n: 1\n? {a: b}\n: 2'],
+    ['Cargo.toml', '[settings'],
+    ['data.xml', '<root>'],
+  ])('%s 구조를 표시하지 못하면 원문을 보존한다', async (rel, text) => {
+    const { container } = show(rel, text)
+    await screen.findByText(/구조를 표시할 수 없어/)
+    expect(container.querySelector('pre')?.textContent).toBe(text)
+  })
+
+  it('HTML에서 잘못된 경로를 읽지 않고 참조한 이미지와 스타일만 가져온다', async () => {
+    const { files, tauri } = show(
+      'docs/sub/page.HTM',
+      [
+        '<link href="../styles/main.css" rel="stylesheet">',
+        '<img src="../../images/logo.png"><img src="../../../outside.png">',
+        '<img src="/.git/bad.png"><img src="file:///outside.png">',
+        '<img src="https://test.invalid/remote.png" onerror="alert(1)">',
+        '<iframe src="https://test.invalid/frame"></iframe><script>foo()</script>',
+        '<div style="background:url(&quot;../../images/logo.png&quot;)">이미지</div>',
+        '<style>/* url(no.png) */ .partial { background: url(' + ' '.repeat(10000) + '</style>',
+      ].join(''),
+    )
+    files['docs/styles/main.css'] = 'h1 { color:red; } </style><script>injected()</script>'
+    tauri.readImageFile.mockResolvedValue('AQID')
+    const frame = await screen.findByTitle('HTML 미리보기', {}, { timeout: 3000 })
+    expect(frame).toHaveAttribute('sandbox', '')
+    expect(frame.getAttribute('srcdoc')).toContain('data:image/png;base64,AQID')
+    expect(frame.getAttribute('srcdoc')).toContain('background:url(&quot;data:image/png;base64,AQID&quot;)')
+    expect(frame.getAttribute('srcdoc')).toContain('h1 { color:red; }')
+    const rendered = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html')
+    expect(rendered.querySelector('script, iframe, [onerror]')).toBeNull()
+    expect(tauri.readTextFile).toHaveBeenCalledTimes(2)
+    expect(tauri.readTextFile).toHaveBeenLastCalledWith('/work', 'docs/styles/main.css')
+    expect(tauri.readImageFile).toHaveBeenCalledTimes(1)
+    expect(tauri.readImageFile).toHaveBeenCalledWith('/work', 'images/logo.png')
+  })
+
+  it('PDF는 텍스트로 읽지 않고 용량 제한을 안내한다', async () => {
+    const { tauri } = show('large.PDF', '', {
+      readImageFile: async () => {
+        throw new Error('file_too_large: 5MB 보다 큰 이미지는 열 수 없습니다')
+      },
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('5MiB')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('이미지')
+    expect(tauri.readTextFile).not.toHaveBeenCalled()
   })
 })
