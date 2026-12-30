@@ -17,6 +17,10 @@ type Tabs = { files: PreviewFile[]; active: string; selectedAt: number; focusTok
 
 const MarkdownBody = lazy(() => import('./MarkdownBody').then((m) => ({ default: m.MarkdownBody })))
 const DataPreview = lazy(() => import('./DataPreview'))
+const HtmlPreview = lazy(() => import('./HtmlPreview'))
+const PdfPreview = lazy(() => import('./PdfPreview'))
+const StructurePreview = lazy(() => import('./StructurePreview'))
+const CodePreview = lazy(() => import('./CodePreview'))
 
 const keyOf = ({ scope, root }: PreviewLocation) => JSON.stringify([scope, root])
 
@@ -230,8 +234,8 @@ function PreviewTabs({
   )
 }
 
-// Why: 긴 체크리스트 등은 원문보다 훨씬 많은 메모리와 DOM 노드를 사용한다.
-function largeMarkdown(text: string) {
+// Why: 긴 체크리스트나 큰 문서 트리는 원문보다 훨씬 많은 메모리와 DOM 노드를 사용한다.
+function largeDocument(text: string) {
   if (text.length > 256 * 1024) return true
   let lines = 1
   for (const c of text) {
@@ -251,14 +255,21 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
   const mark = useRef<HTMLElement>(null)
   const result = useQuery({
     queryKey: ['preview', scope, root, rel],
-    queryFn: async () =>
-      mime ? `data:${mime};base64,${await tauri.readImageFile(root, rel)}` : (await tauri.readTextFile(root, rel)).content,
+    queryFn: async () => {
+      // Why: 기존 호스트의 readImageFile은 작업 폴더 안의 바이너리를 최대 5MiB까지 Base64로 읽는다.
+      if (format === 'pdf') return tauri.readImageFile(root, rel)
+      if (mime) return `data:${mime};base64,${await tauri.readImageFile(root, rel)}`
+      return (await tauri.readTextFile(root, rel)).content
+    },
     retry: false,
     gcTime: 0,
   })
   const failed = !result.isError && failedAt === result.dataUpdatedAt
-  const large = useMemo(() => format === 'markdown' && largeMarkdown(result.data ?? ''), [format, result.data])
-  const raw = !format || (file.raw ?? (!!line || large))
+  const large = useMemo(() => {
+    if (!format || !['markdown', 'html', 'xml', 'toml', 'yaml'].includes(format)) return false
+    return largeDocument(result.data ?? '')
+  }, [format, result.data])
+  const raw = !format || (format !== 'pdf' && (file.raw ?? (!!line || large)))
   useEffect(() => {
     mark.current?.scrollIntoView?.({ block: 'center' })
   }, [line, result.data, raw])
@@ -269,7 +280,7 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
           {rel}
           {line ? `:${line}` : ''}
         </span>
-        {format && result.isSuccess && (
+        {format && format !== 'pdf' && result.isSuccess && (
           <Button size="sm" variant="ghost" onClick={() => select({ ...file, raw: !raw })}>
             {raw ? '서식 보기' : '원문 보기'}
           </Button>
@@ -302,7 +313,12 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
           </p>
         ) : result.isError || failed ? (
           <p role="alert" className="text-sm break-words text-destructive">
-            미리보기를 열 수 없습니다. {failed ? '이미지 형식을 확인하세요.' : String(result.error)}
+            미리보기를 열 수 없습니다.{' '}
+            {failed
+              ? '이미지 형식을 확인하세요.'
+              : format === 'pdf' && String(result.error).includes('file_too_large')
+                ? 'PDF 파일은 5MiB까지 지원합니다.'
+                : String(result.error)}
           </p>
         ) : mime ? (
           <img
@@ -312,7 +328,7 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
             className={cn('mx-auto', zoom ? 'max-w-none' : 'max-h-full max-w-full object-contain')}
           />
         ) : !raw && format ? (
-          <PreviewBoundary key={result.dataUpdatedAt} text={result.data}>
+          <PreviewBoundary key={result.dataUpdatedAt} text={format === 'pdf' ? null : result.data}>
             <Suspense
               fallback={
                 <p role="status" className="text-sm">
@@ -320,11 +336,7 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
                 </p>
               }
             >
-              {format === 'markdown' ? (
-                <MarkdownBody body={result.data} sourceFile={rel} />
-              ) : (
-                <DataPreview format={format} text={result.data} />
-              )}
+              <FormattedPreview format={format} rel={rel} root={root} text={result.data} />
             </Suspense>
           </PreviewBoundary>
         ) : (
@@ -344,7 +356,36 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
   )
 }
 
-class PreviewBoundary extends Component<{ text: string; children: ReactNode }> {
+function FormattedPreview({
+  format,
+  rel,
+  root,
+  text,
+}: {
+  format: NonNullable<ReturnType<typeof previewFormat>>
+  rel: string
+  root: string
+  text: string
+}) {
+  switch (format) {
+    case 'markdown':
+      return <MarkdownBody body={text} sourceFile={rel} />
+    case 'html':
+      return <HtmlPreview root={root} rel={rel} text={text} />
+    case 'pdf':
+      return <PdfPreview base64={text} />
+    case 'code':
+      return <CodePreview rel={rel} text={text} />
+    case 'xml':
+    case 'toml':
+    case 'yaml':
+      return <StructurePreview format={format} text={text} />
+    default:
+      return <DataPreview format={format} text={text} />
+  }
+}
+
+class PreviewBoundary extends Component<{ text: string | null; children: ReactNode }> {
   state = { failed: false }
 
   static getDerivedStateFromError() {
@@ -353,6 +394,12 @@ class PreviewBoundary extends Component<{ text: string; children: ReactNode }> {
 
   render() {
     if (!this.state.failed) return this.props.children
+    if (this.props.text === null)
+      return (
+        <p role="alert" className="text-sm text-destructive">
+          PDF를 표시할 수 없습니다.
+        </p>
+      )
     return (
       <>
         <p role="alert" className="mb-2 text-sm text-muted-foreground">
