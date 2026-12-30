@@ -22,6 +22,7 @@ export type HostOps = Pick<
   | 'copyFileInto'
   | 'removeFileIn'
   | 'openDir'
+  | 'openHtmlFile'
   | 'listDir'
   | 'claudeSubagents'
   | 'claudeLastReply'
@@ -369,6 +370,9 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
     },
     openDir: async () => {
       throw new Error('원격 폴더는 이 PC 의 탐색기로 열 수 없습니다')
+    },
+    openHtmlFile: async () => {
+      throw new Error('원격 HTML 파일은 이 PC의 브라우저로 열 수 없습니다')
     },
     // 원격의 Claude Code 세션 기록에서 하위 에이전트를 읽는다. 읽지 못하면 빈 목록(상태 표시는 그대로 동작)
     claudeSubagents: async (cwd, sinceMs) => {

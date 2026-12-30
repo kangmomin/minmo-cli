@@ -34,16 +34,38 @@ test.beforeEach(async ({ page }) => {
 })
 
 const side = (page: Page) => page.getByRole('complementary', { name: '파일 미리보기' })
-async function clickLink(page: Page, data: string) {
+async function clickLink(page: Page, data: string, position = { x: 24, y: 7 }) {
   const screen = page.locator('[data-testid="terminal-pane"] .xterm-screen')
   await screen.hover({ position: { x: 40, y: 50 } })
   await page.evaluate((s) => window.__MINMO_MOCK__!.emitPty(1, '\x1b[2J\x1b[H' + s + '\r\n'), data)
   await expect(page.getByTestId('terminal-pane')).toContainText(data.includes(']8;') ? 'image-link' : data)
-  const position = { x: 24, y: 7 }
   await screen.hover({ position, modifiers: ['Control'] })
   await expect(screen).toHaveClass(/xterm-cursor-pointer/)
   await screen.click({ position, modifiers: ['Control'] })
 }
+
+test('긴 Markdown 링크의 제목과 다음 줄의 경로를 Ctrl+클릭하면 같은 HTML이 열린다', async ({ page }) => {
+  const rel = '받은 파일/' + '한글 폴더/'.repeat(16) + '안내.html'
+  const root = await page.evaluate((file) => {
+    const dir = JSON.parse(localStorage.getItem('minmo-ui')!).state.worktreePathMap['my-org/widgets#42'].path
+    window.__MINMO_MOCK__!.seedFolder(dir, { [file]: '<h1>한 장씩 읽기</h1>' })
+    return dir
+  }, rel)
+  await openTerminal(page)
+  await expect(page.getByTestId('terminal-pane')).toContainText('minmo mock terminal')
+  const link = `[SPEC 한 장씩 읽기 — 추천](<${root}/${rel}>)`
+  const preview = side(page)
+  const heading = preview.frameLocator('iframe').getByRole('heading', { name: '한 장씩 읽기' })
+  await clickLink(page, link)
+  await expect(heading).toBeVisible()
+  expect(await page.evaluate(() => window.__MINMO_MOCK__!.openedHtmlFiles)).toEqual([])
+  await preview.getByRole('button', { name: /안내.html 미리보기 닫기/ }).click()
+  await expect(preview).toBeHidden()
+  await clickLink(page, link, { x: 24, y: 26 })
+  await expect(heading).toBeVisible()
+  await preview.getByRole('button', { name: '브라우저에서 열기' }).click()
+  await expect.poll(() => page.evaluate(() => window.__MINMO_MOCK__!.openedHtmlFiles)).toEqual([{ root, rel }])
+})
 
 test('터미널과 OSC 8 링크는 오른쪽에서 열고, 전환해도 셸을 유지한다', async ({ page }) => {
   await openTerminal(page)

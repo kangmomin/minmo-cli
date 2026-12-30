@@ -41,17 +41,29 @@ export function previewFormat(rel: string) {
   return null
 }
 
-export function previewFile(root: string, raw: string, explicit = false, sourceFile?: string): PreviewFile | null {
-  let path = raw.trim()
-  const driveRoot = /^[a-z]:[\\/]/i
-  const windows = driveRoot.test(root)
-  const uri = /^file:/i.test(path)
-  if (uri) {
+const driveRoot = /^[a-z]:[\\/]/i
+
+function localPath(raw: string, windows: boolean) {
+  let path = raw
+  if (/^file:/i.test(path)) {
     const authority = /^file:\/\/(?:localhost)?(?=\/)/i.exec(path)
     if (!authority) return null
     path = path.slice(authority[0].length)
-    if (windows) path = path.replace(/^\/(?=[a-z]:\/)/i, '')
   }
+  return windows ? path.replace(/^\/(?=[a-z]:\/)/i, '') : path
+}
+
+function rootPrefix(root: string) {
+  return root.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+}
+
+export function previewFile(root: string, raw: string, explicit = false, sourceFile?: string): PreviewFile | null {
+  let token = raw.trim()
+  if (explicit && token.startsWith('<') && token.endsWith('>')) token = token.slice(1, -1)
+  const windows = driveRoot.test(root)
+  const uri = /^file:/i.test(token)
+  let path = localPath(token, windows)
+  if (path === null) return null
   const suffix = /(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+)?)$/i.exec(path)
   if (suffix) path = path.slice(0, suffix.index)
   if (/%[a-f\d]{2}/i.test(path)) {
@@ -66,7 +78,7 @@ export function previewFile(root: string, raw: string, explicit = false, sourceF
   if (path.startsWith('//') || /[\p{Cc}?#]/u.test(path)) return null
   const absolute = path.startsWith('/') || driveRoot.test(path)
   if (absolute) {
-    const prefix = root.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+    const prefix = rootPrefix(root)
     if (!(windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix))) return null
     path = path.slice(prefix.length)
   } else if (uri) return null
@@ -90,31 +102,57 @@ export function previewFile(root: string, raw: string, explicit = false, sourceF
 
 export type FileMatch = { start: number; text: string; file: PreviewFile }
 
+// Why: 따옴표 없는 절대 경로도 알고 있는 작업 폴더 안의 공백까지는 한 경로로 읽는다.
+function workspacePathEnd(text: string, token: string, end: number, prefix: string) {
+  const windows = driveRoot.test(prefix)
+  const first = localPath(token, windows)
+  if (!first || first.length !== prefix.indexOf(' ')) return end
+  const start = end - first.length
+  const head = text.slice(start, start + prefix.length).replace(/\\/g, '/')
+  if (windows ? head.toLowerCase() !== prefix.toLowerCase() : head !== prefix) return end
+  const tail = /[^\s"'<>|\x60()[\]{}]+/uy
+  tail.lastIndex = start + prefix.length
+  return tail.test(text) ? tail.lastIndex : end
+}
+
 // Why: 터미널에서 긴 줄을 훑을 때 URL이나 상위 경로의 일부를 상대 경로로 다시 인식하지 않는다.
 export function findFiles(text: string, root: string): FileMatch[] {
   const out: FileMatch[] = []
-  const pattern = /(!?\[[^[\]\r\n]*\]\()|["'\x60]([^"'\x60\r\n]+)["'\x60]|[^\s"'<>|\x60()[\]{}]+/gu
+  const pattern = /(!?\[[^[\]\r\n]*\]\()|<([^<>\r\n]+)>|["'\x60]([^"'\x60\r\n]+)["'\x60]|[^\s"'<>|\x60()[\]{}]+/gu
+  const angleDestination = /[ \t]*<([^<>\r\n]+)>(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?[ \t]*\)/y
+  const prefix = root.includes(' ') ? rootPrefix(root) : null
   let m: RegExpExecArray | null
   while ((m = pattern.exec(text))) {
-    let token: string
-    let start: number
     if (m[1]) {
-      start = pattern.lastIndex
-      let depth = 1
-      let i = start
-      for (; i < text.length && text[i] !== '\n' && text[i] !== '\r'; i++) {
-        if (text[i] === '(') depth++
-        if (text[i] === ')' && --depth === 0) break
+      const dest = pattern.lastIndex
+      angleDestination.lastIndex = dest
+      const angle = angleDestination.exec(text)
+      let token: string
+      if (angle) {
+        token = angle[1]
+        pattern.lastIndex = angleDestination.lastIndex
+      } else {
+        let depth = 1
+        let i = dest
+        for (; i < text.length && text[i] !== '\n' && text[i] !== '\r'; i++) {
+          if (text[i] === '(') depth++
+          if (text[i] === ')' && --depth === 0) break
+        }
+        pattern.lastIndex = i + 1
+        if (depth !== 0) continue
+        token = text.slice(dest, i)
       }
-      pattern.lastIndex = i + 1
-      if (depth !== 0) continue
-      token = text.slice(start, i)
-    } else {
-      token = m[2] ?? m[0].replace(/[.,;:!?，。]+$/, '')
-      start = m.index + (m[2] ? 1 : 0)
+      const file = previewFile(root, token, true)
+      if (file) out.push({ start: m.index, text: text.slice(m.index, pattern.lastIndex), file })
+      continue
     }
-    const file = previewFile(root, token, !!m[1])
-    if (file) out.push({ start, text: token, file })
+    const enclosed = m[2] ?? m[3]
+    if (!enclosed && prefix && text[pattern.lastIndex] === ' ') {
+      pattern.lastIndex = workspacePathEnd(text, m[0], pattern.lastIndex, prefix)
+    }
+    const token = enclosed ?? text.slice(m.index, pattern.lastIndex).replace(/[.,;:!?，。]+$/, '')
+    const file = previewFile(root, token)
+    if (file) out.push({ start: m.index + (enclosed ? 1 : 0), text: token, file })
   }
   return out
 }

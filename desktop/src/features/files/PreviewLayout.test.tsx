@@ -167,6 +167,25 @@ describe('문서와 설정 파일 미리보기', () => {
     expect(container.querySelector('pre')?.textContent).toBe(text)
   })
 
+  it('로컬 HTML은 버튼으로만 외부에서 열고 오류가 나면 다시 시도할 수 있다', async () => {
+    const { tauri } = show('받은 파일/안내.html', '<h1>문서</h1>')
+    await screen.findByRole('button', { name: '브라우저에서 열기' })
+    expect(tauri.openHtmlFile).not.toHaveBeenCalled()
+    tauri.openHtmlFile.mockRejectedValueOnce('연결된 앱 없음')
+    click('브라우저에서 열기')
+    expect(await screen.findByRole('alert')).toHaveTextContent('연결된 앱 없음')
+    expect(tauri.openHtmlFile).toHaveBeenCalledWith('/work', '받은 파일/안내.html')
+    click('브라우저에서 열기')
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
+    expect(tauri.openHtmlFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('원격 화면의 HTML은 외부에서 여는 버튼을 표시하지 않는다', async () => {
+    show('guide.htm', '<p>안내</p>', { runtime: 'remote' })
+    await screen.findByRole('button', { name: '원문 보기' })
+    expect(screen.queryByRole('button', { name: '브라우저에서 열기' })).toBeNull()
+  })
+
   it('HTML에서 잘못된 경로를 읽지 않고 참조한 이미지와 스타일만 가져온다', async () => {
     const { files, tauri } = show(
       'docs/sub/page.HTM',

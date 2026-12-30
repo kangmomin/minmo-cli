@@ -417,6 +417,25 @@ fn resolve_in(root: &str, rel: &str) -> Result<PathBuf, String> {
     Ok(root.join(rel))
 }
 
+fn html_preview_path(root: &str, rel: &str) -> Result<PathBuf, String> {
+    let path = resolve_in(root, rel)?;
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+    if rel.trim().is_empty()
+        || !(ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+        || is_symlink(&path)
+        || !path.is_file()
+    {
+        return Err("작업 폴더 안의 일반 HTML 파일만 열 수 있습니다".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+pub fn open_html_file(root: String, rel: String) -> Result<(), String> {
+    let path = html_preview_path(&root, &rel)?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
 fn version_of(p: &Path) -> std::io::Result<String> {
     let m = std::fs::metadata(p)?;
     let ms = m
@@ -655,6 +674,36 @@ mod tests {
     }
 
     #[test]
+    fn open_html_only_accepts_regular_html_in_the_workspace() {
+        let (d, root) = root_of("html-preview");
+        std::fs::create_dir(d.join("받은 파일")).unwrap();
+        std::fs::create_dir(d.join("folder.html")).unwrap();
+        std::fs::create_dir(d.join(".git")).unwrap();
+        for rel in [
+            "받은 파일/안내.HTM",
+            "spec.html",
+            "spec.html.exe",
+            ".git/a.html",
+        ] {
+            std::fs::write(d.join(rel), "test").unwrap();
+        }
+        for rel in ["받은 파일/안내.HTM", "spec.html"] {
+            assert_eq!(html_preview_path(&root, rel).unwrap(), d.join(rel));
+        }
+        for rel in [
+            "",
+            "../spec.html",
+            ".git/a.html",
+            "spec.html.exe",
+            "folder.html",
+            "missing.html",
+        ] {
+            assert!(html_preview_path(&root, rel).is_err(), "{rel}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn legacy_cleanup_keeps_regular_files_and_other_entries() {
         let (d, root) = root_of("legacy-e2e");
         let parent = d.join(".minmo");
@@ -831,6 +880,10 @@ mod tests {
         let outside = tmp("filetab-outside");
         std::fs::write(outside.join("secret"), "s").unwrap();
         std::os::unix::fs::symlink(&outside, d.join("link")).unwrap();
+        std::fs::write(outside.join("a.html"), "test").unwrap();
+        std::os::unix::fs::symlink(outside.join("a.html"), d.join("a.html")).unwrap();
+        assert!(html_preview_path(&root, "link/a.html").is_err());
+        assert!(html_preview_path(&root, "a.html").is_err());
         assert!(fs_read_image(root.clone(), "link/secret".into()).is_err());
         assert!(fs_read_text(root.clone(), "link/secret".into()).is_err());
         assert!(fs_write_text(root.clone(), "link/new".into(), "x".into(), None, true).is_err());
