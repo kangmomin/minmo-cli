@@ -1,5 +1,6 @@
 // 원격 호스트(SSH 프로필)용 호스트 구현 — worktree 서비스(@minmo/core)가 쓰는 git·파일·스크립트 작업을
 // `ssh <별칭> …` 으로 원격에서 실행한다. 원격은 POSIX(Linux·macOS)만 지원한다.
+import { isDirectSession } from '@minmo/core'
 import type { CmdResult, RunOptions } from '@minmo/core'
 
 import type { DirEntry, RemotePty, SshError, SshErrorKind, SshProbe, TauriApi } from './tauri'
@@ -11,6 +12,8 @@ import { EMPTY_USAGE, REMOTE_USAGE_SCRIPT, parseRemoteUsage } from '../features/
 export type HostOps = Pick<
   TauriApi,
   | 'gitRun'
+  | 'isDirectory'
+  | 'readImageFile'
   | 'pathExists'
   | 'removeDir'
   | 'copyTree'
@@ -189,6 +192,13 @@ for f in .* *; do
   if [ -L "$f" ]; then printf 'l/%s\\n' "$f"; elif [ -d "$f" ]; then printf 'd/%s\\n' "$f"; elif [ -e "$f" ]; then printf 'f/%s\\n' "$f"; fi
 done`
 
+const READ_IMAGE = `${NOLINK}
+f="$1/$2"
+nolink "$1" "$2" || { echo "file_link: 심볼릭 링크는 열 수 없습니다" >&2; exit 1; }
+[ -f "$f" ] || { echo "일반 이미지 파일만 열 수 있습니다" >&2; exit 1; }
+[ "$(wc -c < "$f")" -le 5242880 ] || { echo "file_too_large: 5MB 보다 큰 이미지는 열 수 없습니다" >&2; exit 1; }
+head -c 5242880 < "$f" | base64`
+
 /** 첫 줄은 version(cksum), 그 뒤가 내용. 2MB(512바이트 블록 4096개) 초과는 열지 않는다 */
 const READ_TEXT = `${NOLINK}
 f="$1/$2"
@@ -290,8 +300,11 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
   const exec = (argv: string[], opts?: RunOptions & { stdin?: string }) => base.sshExec(alias, argv, opts)
   const script = (body: string, args: string[]) => exec(['sh', '-s', '--', ...args], { stdin: body })
   const inRoot = (root: string, ...rels: string[]) => {
-    assertRoot(root)
-    for (const rel of rels) assertRelative(rel)
+    assertRoot(root, 1)
+    for (const rel of rels) {
+      assertRelative(rel)
+      if (rel.split('/').some((p) => p.toLowerCase() === '.git')) throw new Error('Git 내부 경로는 열 수 없습니다')
+    }
   }
   const must = (r: CmdResult, what: string): CmdResult => {
     if (r.code !== 0) throw new Error(r.stderr.trim() || `${what} 실패(종료 코드 ${r.code})`)
@@ -305,6 +318,12 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
       const token = TOKEN_SUBCOMMANDS.has(gitSubcommand(args) ?? '') ? await getToken?.().catch(() => null) : null
       if (token && !/[\r\n]/.test(token)) return exec(['sh', '-c', GIT_WITH_TOKEN, 'sh', ...args], { cwd: opts?.cwd, env, stdin: `${token}\n` })
       return exec(['git', ...args], { cwd: opts?.cwd, env })
+    },
+    isDirectory: async (path) => {
+      assertRoot(path, 1)
+      const r = await exec(['test', '-d', path])
+      if (r.code > 1) throw new Error(r.stderr.trim() || '폴더 확인 실패')
+      return r.code === 0
     },
     pathExists: async (path) => {
       const r = await exec(['test', '-e', path])
@@ -364,13 +383,16 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
       return r.code === 0 ? parseRemoteUsage(r.stdout) : EMPTY_USAGE
     },
     listDir: async (root, rel) => {
-      assertRoot(root)
-      if (rel !== '') assertRelative(rel)
+      inRoot(root, ...(rel ? [rel] : []))
       return must(await script(LIST_DIR, [root, rel]), '폴더 열기')
         .stdout.split('\n')
         .filter((l) => l.length > 2)
         .map((l): DirEntry => ({ name: l.slice(2), kind: l[0] === 'd' ? 'dir' : l[0] === 'l' ? 'link' : 'file' }))
         .sort(byName)
+    },
+    readImageFile: async (root, rel) => {
+      inRoot(root, rel)
+      return must(await script(READ_IMAGE, [root, rel]), '이미지 열기').stdout.replace(/\s/g, '')
     },
     readTextFile: async (root, rel) => {
       inRoot(root, rel)
@@ -400,6 +422,7 @@ export function createSshOps(base: TauriApi, alias: string, probe: SshProbe, get
       must(await script(CLEAN_LEGACY_E2E, [root]), '이전 결과 정리')
     },
     removePath: async (root, rel) => {
+      assertRoot(root)
       inRoot(root, rel)
       must(await script(REMOVE_PATH, [root, rel]), '삭제')
     },
@@ -461,8 +484,11 @@ export function tmuxSessionName(worktreePath: string): string {
  * 원격 터미널 요청. tmux 가 있으면 첫 패널은 worktree 의 기본 세션(앱을 꺼도 유지),
  * 분할로 만든 패널은 자기 세션(-pN)을 쓴다 — 패널을 닫으면 앱이 그 세션을 끝내고, 끊겨도 남아 재접속 때 다시 붙는다. tmux 가 없으면 로그인 셸.
  */
-export function remotePty(alias: string, tmux: boolean, cwd: string, pane: { primary: boolean; seq: number }): RemotePty {
+export function remotePty(alias: string, tmux: boolean, cwd: string, pane: { primary: boolean; seq: number; issueId?: string }): RemotePty {
   if (!tmux) return { host: alias, session: null, ephemeral: false }
+  // Why: 같은 폴더를 여는 원본 세션끼리 원격 터미널과 종료 요청이 겹치지 않게 한다.
+  const key = pane.issueId?.split('#').at(-1)
+  if (key && isDirectSession(key)) return { host: alias, session: `minmo-${key}-p${pane.seq}`, ephemeral: true }
   const name = tmuxSessionName(cwd)
   return pane.primary ? { host: alias, session: name, ephemeral: false } : { host: alias, session: `${name}-p${pane.seq}`, ephemeral: true }
 }

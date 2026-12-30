@@ -12,7 +12,7 @@ import type { Host } from '../../app/host'
 import { isDefaultTarget } from '../../lib/defaultWorkspace'
 import { fetchEffective } from '../../lib/effective'
 import { GitHubError } from '@minmo/core'
-import { WorktreeError, baseRepoLocalDir, createWorktreeService } from '@minmo/core'
+import { WorktreeError, baseRepoLocalDir, createWorktreeService, isDirectSession, sessionKind } from '@minmo/core'
 import type { DeleteResult, IssueTarget, WorktreeService } from '@minmo/core'
 import { baseDirOf, originFolderOf, useHostsStore } from '../../store/hosts'
 import { isLocalOwner, repoShortNameOf, useReposStore } from '../../store/repos'
@@ -49,8 +49,17 @@ export function WorktreeProvider({ children }: { children: ReactNode }) {
       const paths = uiWorktreePathStore()
       const service = createWorktreeService({
         tauri: deps.tauri,
+        originalFolder: async (t) => {
+          const { local } = useReposStore.getState()
+          const base = originFolderOf({ ...useHostsStore.getState(), local }, host.id, t.owner, t.repo)
+          const folder = sessionKind(t.key)?.startsWith('folder')
+          if ((isLocalOwner(t.owner) && !base) || folder !== Boolean(isLocalOwner(t.owner) && local[t.repo]?.plain)) throw new Error('이 호스트에 등록된 폴더가 없습니다.')
+          if (base && !(await deps.tauri.isDirectory(base))) throw new Error(`원본 폴더를 열 수 없습니다: ${base}`)
+          return base
+        },
         // 기준 저장소(가져온 기존 폴더)가 있으면 설정의 메인 clone 대신 그 저장소에서 worktree 를 만든다
         getEffective: async (o, r) => {
+          if (isLocalOwner(o) && useReposStore.getState().local[r]?.plain) throw new Error('일반 폴더에서는 Git 작업을 할 수 없습니다.')
           const eff = await fetchEffective(queryClient, deps.api, o, r)
           const base = originFolderOf({ ...useHostsStore.getState(), local: useReposStore.getState().local }, host.id, o, r)
           // 로컬 저장소(GitHub 아님)는 clone 할 곳이 없다 — 목록의 폴더가 곧 저장소다
@@ -135,7 +144,7 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
   return {
     /** Why: 기본은 worktree 없이 그 호스트의 홈을 바로 연다 */
     async open(t: IssueTarget, opts: { select?: boolean } = {}) {
-      if (isDefaultTarget(t)) return openDefault(host, homeOf(host.alias, home))
+      if (isDefaultTarget(t)) return openDefault(host, homeOf(host.alias, home), opts)
       const id = worktreeId(t.owner, t.repo, t.key)
       const st = useSetupStore.getState()
       st.setTarget(id, t)
@@ -148,6 +157,16 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
       if (prev?.phase === 'ready') {
         // 전환(AC-06): 터미널 세션을 유지하도록 상태를 바꾸지 않고, 배경에서 경로 변경 여부만 갱신
         if (st.script[id]?.status === 'running') return
+        if (isDirectSession(t.key)) {
+          // Why: 원본을 공유하는 다른 세션에서 브랜치를 바꿀 수 있다. 현재 터미널의 작업 경로는 유지한다.
+          if (sessionKind(t.key) === 'original') {
+            void service.currentBranch(prev.path).then((branch) => {
+              const setup = useSetupStore.getState()
+              if (setup.open[id] === prev && prev.branch !== branch) setup.setOpen(id, { ...prev, branch })
+            }).catch(() => undefined)
+          }
+          return
+        }
         service
           .openIssue(t)
           .then((res) => {
@@ -163,10 +182,12 @@ function issueActionsOf(service: WorktreeService, host: Host, pending: PendingOp
       const run = (async () => {
         try {
           const res = await service.openIssue(t)
-          if (useUiStore.getState().worktreePathMap[id]?.path !== res.path) return
+          if (!useSetupStore.getState().targets[id]) return
+          if (!isDirectSession(t.key) && useUiStore.getState().worktreePathMap[id]?.path !== res.path) return
           useSetupStore.getState().setOpen(id, { phase: 'ready', path: res.path, branch: res.branch, pathChanged: res.pathChanged })
           if (res.script.status !== 'skipped') useSetupStore.getState().setScript(id, res.script)
         } catch (e) {
+          if (!useSetupStore.getState().targets[id]) return
           useSetupStore.getState().setOpen(id, { phase: 'error', ...describeOpenError(e) })
         }
       })()

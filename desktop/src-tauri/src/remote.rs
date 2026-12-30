@@ -72,6 +72,7 @@ const ALLOWED: &[&str] = &[
     "homeDir",
     "platform",
     "pathExists",
+    "isDirectory",
     "removeDir",
     "copyTree",
     "copyPaths",
@@ -80,6 +81,7 @@ const ALLOWED: &[&str] = &[
     "removeFileIn",
     "listDir",
     "readTextFile",
+    "readImageFile",
     "writeTextFile",
     "createDir",
     "renamePath",
@@ -2105,6 +2107,8 @@ mod tests {
             "ptyReconnect",
             "gitRun",
             "readTextFile",
+            "readImageFile",
+            "isDirectory",
             "sharedSet",
         ] {
             assert!(allowed(m, &none), "{m}");

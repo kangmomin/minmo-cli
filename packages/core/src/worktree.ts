@@ -10,11 +10,27 @@ import { DEFAULT_IGNORED_COPY_EXCLUDE, IGNORED_COPY_OFF } from './settings'
 export type IssueTarget = {
   owner: string
   repo: string
-  /** 이슈 번호 문자열 또는 'etc' */
+  /** Why: 이름과 무관한 세션 키도 이슈 번호·etc와 같은 방식으로 저장한다. */
   key: string
-  /** 기타 이슈는 null */
+  /** Why: 이슈 번호가 없는 작업은 null 이다. */
   number: number | null
   title: string
+}
+
+export type SessionKind = 'original' | 'session' | 'folder' | 'folder-original'
+
+export function sessionKind(key: string): SessionKind | undefined {
+  return /^(original|session|folder|folder-original)-[a-f0-9]{12}$/.exec(key)?.[1] as SessionKind | undefined
+}
+
+export function isDirectSession(key: string): boolean {
+  const kind = sessionKind(key)
+  return kind !== undefined && kind !== 'session'
+}
+
+export function issueLabel(t: IssueTarget): string {
+  if (t.number !== null) return `#${t.number} ${t.title}`
+  return sessionKind(t.key) ? t.title : '기타'
 }
 
 /** Why: main은 생성 당시의 저장소 위치다. 이전 버전의 기록에는 없다. */
@@ -32,7 +48,9 @@ export function issueBranchContext(
   opts: { checkEtcConflict: boolean },
 ): { branch: string; ctx: PathContext } {
   const branch =
-    t.number === null
+    sessionKind(t.key) === 'session'
+      ? `minmo/${t.key}`
+      : t.number === null
       ? values.etcBranchName
       : renderBranch(
           values.branchTemplate,
@@ -168,6 +186,7 @@ export interface WorktreeDeps {
   platform: Platform
   /** 로컬 파일 보관 폴더를 직접 정한다(undefined 면 메인 clone 의 형제 `_local`) — 가져온 기존 저장소처럼 형제 폴더를 쓸 수 없을 때 */
   localDirFor?(main: string): string | undefined
+  originalFolder?(t: IssueTarget): Promise<string | undefined>
   /** 이 기기(호스트)의 기본 폴더(applyBaseDir) — 실행 중에 바뀔 수 있어 쓸 때마다 읽는다 */
   baseDir?(): string | undefined
   /** 경로 템플릿 {alias} 값(저장소 별칭) — 실행 중에 바뀔 수 있어 쓸 때마다 읽는다. undefined 면 repo */
@@ -178,6 +197,7 @@ export interface WorktreeDeps {
 }
 
 export interface WorktreeService {
+  currentBranch(path: string): Promise<string>
   openIssue(t: IssueTarget): Promise<OpenIssueResult>
   /** 진행 중인 생성 후 스크립트 취소 (EC-21) */
   cancelSetup(t: IssueTarget): Promise<void>
@@ -324,7 +344,8 @@ export function issuePaths(
   baseDir?: string | null,
 ): { main: string; path: string } {
   const main = renderPath(applyBaseDir(values.mainClonePath, baseDir), ctx)
-  const template = applyBaseDir(values.worktreePath, baseDir)
+  const base = applyBaseDir(values.worktreePath, baseDir)
+  const template = sessionKind(ctx.key) === 'session' && !/\{(key|branch)\}/.test(base) ? `${base}/{key}` : base
   const rendered = renderPath(template, ctx)
   // 시작은 템플릿으로 본다 — 앞 토큰이 빈 값(★기타의 {number} 등)이라 렌더 결과만 구분자로 시작해도 드라이브 루트로 풀지 않게
   const path = fromMainKind(template, ctx.platform) ? resolveFromMain(rendered, main, ctx.platform) : rendered
@@ -335,7 +356,6 @@ export function issuePaths(
 export function worktreeId(owner: string, repo: string, key: string): string {
   return `${owner}/${repo}#${key}`
 }
-
 
 type Plan = {
   issueId: string
@@ -355,6 +375,14 @@ const SKIPPED: ScriptOutcome = { status: 'skipped', exitCode: null }
 const cloneUrl = (owner: string, repo: string) => `https://github.com/${owner}/${repo}.git`
 
 type Registration = { path: string; branch: string; head: string; prunable: boolean }
+
+function originalCheckout(main: string, platform: Platform): string {
+  return /[\\/]_main$/.test(main) ? resolveFromMain('../_original', main, platform) : `${main}-original`
+}
+
+function requireManaged(t: IssueTarget) {
+  if (isDirectSession(t.key)) throw new WorktreeError('not_found', { message: '원본 폴더는 작업 폴더로 관리하지 않습니다' })
+}
 
 /** Why: -z는 한글·공백을 인용하지 않는다. 구형 호스트의 줄 단위 결과도 읽는다. */
 function registrations(stdout: string): Registration[] {
@@ -539,6 +567,9 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       log(issueId, 'effective', 'error', `worktree 경로가 메인 clone 과 겹칩니다: ${path}`)
       throw new WorktreeError('overlaps_main_clone', { path, message: 'worktree 경로가 메인 clone 경로와 겹칩니다' })
     }
+    if (isSameOrInside(path, originalCheckout(main, platform), platform)) {
+      throw new WorktreeError('overlaps_main_clone', { path, message: '작업 폴더가 원본 작업 폴더와 겹칩니다.' })
+    }
     const local = localDir(main)
     if (isSameOrInside(path, local, platform)) {
       log(issueId, 'effective', 'error', `worktree 경로가 로컬 파일 보관 폴더와 겹칩니다: ${path}`)
@@ -635,7 +666,81 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     })
   }
 
+  async function ensureMain(t: IssueTarget, p: Pick<Plan, 'main' | 'issueId'>, allowClone = true) {
+    const { issueId } = p
+    if (await tauri.pathExists(p.main)) {
+      // Why: 하위 폴더에서 --git-dir만 확인하면 상위 저장소의 브랜치를 원본으로 잘못 쓸 수 있다.
+      const r = await tauri.gitRun(['-C', p.main, 'rev-parse', '--git-dir', '--show-prefix'])
+      if (r.code !== 0 || r.stdout.trimEnd().includes('\n')) {
+        log(issueId, 'clone', 'error', `메인 clone 경로가 git 저장소가 아닙니다: ${p.main}`)
+        throw new WorktreeError('main_not_repo', {
+          path: p.main,
+          stderr: r.stderr,
+          message: `메인 clone 경로가 git 저장소가 아닙니다 — 직접 확인 후 정리하세요: ${p.main}`,
+        })
+      }
+    } else {
+      if (!allowClone) throw new WorktreeError('not_found', { message: '원본 폴더가 없습니다.' })
+      log(issueId, 'clone', 'start', p.main)
+      // Why: clone이 끝난 시점에 이미 bare여야 다른 창이 비어 있는 작업 트리를 원본으로 열지 않는다.
+      const r = await tauri.gitRun(['clone', '--filter=blob:none', '--no-checkout', '--config', 'core.bare=true', cloneUrl(t.owner, t.repo), p.main])
+      if (r.code !== 0) {
+        // Why: 같은 경로를 먼저 복제한 다른 창의 저장소일 수 있다. 실패 경로는 git에 맡긴다.
+        log(issueId, 'clone', 'error', r.stderr.trim() || `git clone 실패(${r.code})`)
+        throw new WorktreeError('git_failed', { message: r.stderr.trim() || 'git clone 실패', stderr: r.stderr })
+      }
+      log(issueId, 'clone', 'ok')
+    }
+  }
+
+  async function currentBranch(path: string) {
+    const branch = await tauri.gitRun(['-C', path, 'symbolic-ref', '--quiet', 'HEAD'])
+    const ref = branch.stdout.trim()
+    return branch.code === 0 && ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : 'HEAD'
+  }
+
+  async function openOriginal(t: IssueTarget): Promise<OpenIssueResult> {
+    const issueId = worktreeId(t.owner, t.repo, t.key)
+    const ready = (path: string, branch: string, created = false): OpenIssueResult => ({
+      issueId, path, branch, created, pathChanged: false, script: SKIPPED,
+    })
+    const source = await deps.originalFolder?.(t)
+    if (sessionKind(t.key)?.startsWith('folder')) {
+      if (!source) throw new WorktreeError('not_found', { message: '일반 폴더가 없습니다.' })
+      return ready(source, '')
+    }
+    let main = source
+    if (!main) {
+      const { values } = await loadEffective(t.owner, t.repo)
+      const { ctx } = issueBranchContext(values, { ...t, key: 'etc' }, { home: deps.home, platform, nickname: deps.repoNickname?.(t.owner, t.repo) }, { checkEtcConflict: false })
+      main = renderPath(applyBaseDir(values.mainClonePath, deps.baseDir?.()), ctx)
+    }
+    if (!isAbsoluteFor(main, platform)) throw new WorktreeError('path_not_absolute', { path: main, message: '원본 폴더의 절대 경로를 확인하세요.' })
+    await ensureMain(t, { main, issueId }, !source)
+    const bare = await gitOrThrow(issueId, 'clone', ['-C', main, 'rev-parse', '--is-bare-repository'])
+    if (bare.stdout.trim() !== 'true') {
+      return ready(main, await currentBranch(main))
+    }
+
+    // Why: bare 원본은 작업 파일이 없다. 같은 저장소의 원본 세션은 하나의 체크아웃을 공유한다.
+    const path = originalCheckout(main, platform)
+    const list = await gitOrThrow(issueId, 'worktree', ['-C', main, 'worktree', 'list', '--porcelain', '-z'])
+    const existing = findRegistered(list.stdout, path, platform)
+    if (await tauri.pathExists(path)) {
+      if (!existing || existing.prunable) throw new WorktreeError('path_exists_unregistered', { path, message: '원본 작업 폴더를 확인하세요.' })
+      return ready(path, existing.branch || 'HEAD')
+    }
+    const branch = await resolveDefaultBranch(t, main)
+    const occupied = registrations(list.stdout).some((wt) => wt.branch === branch && !wt.prunable)
+    const local = (await tauri.gitRun(['-C', main, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0
+    const ref = local ? `refs/heads/${branch}` : `refs/remotes/origin/${branch}`
+    const args = occupied ? ['--no-track', '-b', 'minmo/original', path, ref] : local ? [path, branch] : ['--track', '-b', branch, path, ref]
+    await gitOrThrow(issueId, 'worktree', ['-C', main, 'worktree', 'add', ...args])
+    return ready(path, occupied ? 'minmo/original' : branch, true)
+  }
+
   async function doOpen(t: IssueTarget): Promise<OpenIssueResult> {
+    if (isDirectSession(t.key)) return withRepoLock(t.owner, t.repo, () => openOriginal(t))
     const p = await plan(t)
     const { issueId } = p
 
@@ -658,33 +763,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     // git 조작 구간만 repo mutex 로 직렬화한다. 스크립트 실행 중에는 쥐지 않는다
     // (deleteWorktree 가 스크립트를 먼저 취소한 뒤 mutex 를 잡으므로 교착 방지).
     const outcome = await withRepoLock(t.owner, t.repo, async () => {
-      if (await tauri.pathExists(p.main)) {
-        const r = await tauri.gitRun(['-C', p.main, 'rev-parse', '--git-dir'])
-        if (r.code !== 0) {
-          log(issueId, 'clone', 'error', `메인 clone 경로가 git 저장소가 아닙니다: ${p.main}`)
-          throw new WorktreeError('main_not_repo', {
-            path: p.main,
-            stderr: r.stderr,
-            message: `메인 clone 경로가 git 저장소가 아닙니다 — 직접 확인 후 정리하세요: ${p.main}`,
-          })
-        }
-      } else {
-        log(issueId, 'clone', 'start', p.main)
-        // 부분 clone: 파일 내용(blob)은 worktree 가 체크아웃할 때 필요한 것만 받는다.
-        // 메인 clone 은 저장소 역할만 하므로(작업은 worktree, etc 포함) 체크아웃하지 않는다
-        const r = await tauri.gitRun(['clone', '--filter=blob:none', '--no-checkout', cloneUrl(t.owner, t.repo), p.main])
-        // 체크아웃 없는 clone 은 status 에 모든 파일이 삭제로 보여 실수로 커밋하면 전체 삭제가 된다 → bare 로 표시해
-        // 작업 트리 명령을 막는다(fetch·worktree·브랜치 조회는 그대로, 기본 브랜치도 worktree 로 열 수 있다)
-        const bare = r.code === 0 ? await tauri.gitRun(['-C', p.main, 'config', 'core.bare', 'true']) : r
-        if (bare.code !== 0) {
-          const failed = r.code !== 0 ? r : bare
-          log(issueId, 'clone', 'error', failed.stderr.trim() || `git clone 실패(${failed.code})`)
-          // EC-10: 이번 실행이 새로 만든 경로만 정리
-          if (await tauri.pathExists(p.main)) await tauri.removeDir(p.main)
-          throw new WorktreeError('git_failed', { message: failed.stderr.trim() || 'git clone 실패', stderr: failed.stderr })
-        }
-        log(issueId, 'clone', 'ok')
-      }
+      await ensureMain(t, p)
 
       // origin 이 없는 로컬 저장소는 받아 올 곳이 없다 — 로컬 브랜치만으로 진행한다
       const noOrigin = await lacksOrigin(tauri.gitRun, p.main)
@@ -747,7 +826,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       const add = await tauri.gitRun(['-C', p.main, ...addArgs])
       if (add.code !== 0) {
         log(issueId, 'worktree', 'error', add.stderr.trim() || `git worktree add 실패(${add.code})`)
-        if (await tauri.pathExists(p.path)) await tauri.removeDir(p.path)
+        // Why: 다른 창의 worktree add가 같은 경로에서 먼저 성공했을 수 있다.
         throw new WorktreeError('git_failed', { message: add.stderr.trim() || 'git worktree add 실패', stderr: add.stderr })
       }
       log(issueId, 'worktree', 'ok', p.path)
@@ -816,6 +895,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
   }
 
   async function inspect(t: IssueTarget): Promise<DeleteCheck> {
+    requireManaged(t)
     const entry = deps.pathStore.get(worktreeId(t.owner, t.repo, t.key))
     if (!entry) throw new WorktreeError('not_found', { message: 'worktree 가 없습니다' })
     const { uncommitted, unpushed } = await inspectChanges(entry)
@@ -874,6 +954,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
   }
 
   return {
+    currentBranch,
     openIssue(t) {
       const id = worktreeId(t.owner, t.repo, t.key)
       const cur = inflight.get(id)
@@ -891,6 +972,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     },
 
     async rerunScript(t) {
+      requireManaged(t)
       const issueId = worktreeId(t.owner, t.repo, t.key)
       const entry = deps.pathStore.get(issueId)
       if (!entry) throw new WorktreeError('not_found', { message: 'worktree 가 없습니다' })
@@ -904,12 +986,14 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
     inspect,
 
     async localFilesDirFor(t) {
+      requireManaged(t)
       const entry = deps.pathStore.get(worktreeId(t.owner, t.repo, t.key))
       const main = entry ? await mainCloneFor(t, entry.path) : (await plan(t)).main
       return localDir(main)
     },
 
     async deleteWorktree(t, opts) {
+      requireManaged(t)
       // EC-16(#119): ★기타도 다른 이슈처럼 지운다 — 트리의 ★기타 행은 그대로 있다
       const issueId = worktreeId(t.owner, t.repo, t.key)
       const entry = deps.pathStore.get(issueId)
@@ -919,6 +1003,7 @@ export function createWorktreeService(deps: WorktreeDeps): WorktreeService {
       checkingDeletion.add(issueId)
       try {
         const main = entry.main ?? (await mainCloneFor(t, entry.path))
+        if (isSameOrInside(entry.path, originalCheckout(main, platform), platform)) throw changedWorktree('원본 작업 폴더는 삭제할 수 없습니다.')
         const review = await reviewDeletion(main, entry)
         const { uncommitted, unpushed } = review
         if (opts?.review && !sameReview(opts.review, review)) throw changedWorktree()

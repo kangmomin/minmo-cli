@@ -1,7 +1,7 @@
 // F-07 설정 (AC-13·AC-15, CT-09·CT-22·CT-28) — 트리 컨텍스트 메뉴 → 설정 다이얼로그
 import { expect, test } from '@playwright/test'
 
-import { expandWidgets, login, openSettings, routeGitHub, routeServer } from './fixtures'
+import { GITHUB, expandWidgets, fixture, json, login, openSettings, routeGitHub, routeServer } from './fixtures'
 
 test('프로젝트 설정: 상속 placeholder, 브랜치 템플릿 feat/{number} 저장 → 나머지 null, 미리보기 feat/42', async ({ page }) => {
   const { calls } = await routeServer(page)
@@ -21,7 +21,7 @@ test('프로젝트 설정: 상속 placeholder, 브랜치 템플릿 feat/{number}
   await expect(dialog.getByTestId('preview-branch')).toHaveText('feat/42')
   // EC-30: 프로젝트 범위 폼은 화면보다 높다 — 오른쪽 내용 칸만 스크롤되어 휠로 [저장] 까지 닿는다(클릭의 자동 스크롤보다 먼저 확인)
   await page.setViewportSize({ width: 1280, height: 600 })
-  const save = dialog.getByRole('button', { name: '저장' })
+  const save = dialog.getByRole('button', { name: '저장', exact: true })
   await expect(save).not.toBeInViewport()
   await dialog.getByRole('tabpanel').hover()
   await page.mouse.wheel(0, 3000)
@@ -31,6 +31,43 @@ test('프로젝트 설정: 상속 placeholder, 브랜치 템플릿 feat/{number}
 
   const put = calls.find((c) => c.method === 'PUT' && c.path === '/projects/my-org/widgets/settings')
   expect(put?.body).toEqual({ branchTemplate: 'feat/{number}', etcBranchName: null, worktreePath: null, mainClonePath: null, postCreateScript: null, sparsePaths: null, postCreateScriptPosix: null, ignoredCopyExclude: null })
+})
+
+test('다른 저장소 설정을 가져온 뒤 저장을 눌러야 적용되고 원본 경로는 유지된다', async ({ page }) => {
+  const { calls } = await routeServer(page, (req, path) => {
+    if (req.method() !== 'GET') return
+    const empty = fixture('settings-scope-empty.json')
+    if (path === '/projects/my-org/template/settings') {
+      return { status: 200, body: { ...empty, mainClonePath: '/wrong', branchTemplate: 'fix/{number}', postCreateScript: 'npm ci' } }
+    }
+    if (path === '/projects/my-org/widgets/settings') return { status: 200, body: { ...empty, mainClonePath: '/repos/widgets' } }
+  })
+  await routeGitHub(page)
+  await page.route(`${GITHUB}/orgs/my-org/repos**`, (r) =>
+    json(r, 200, ['template', 'widgets'].map((name) => ({ name, owner: { login: 'my-org' }, default_branch: 'main' }))),
+  )
+  await login(page)
+  await expandWidgets(page)
+  await page.getByTestId('repo-node-my-org/widgets').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '프로젝트 설정' }).click()
+  const settings = page.getByRole('dialog', { name: '설정', exact: true })
+  await settings.getByRole('button', { name: '다른 저장소 설정 가져오기' }).click()
+  const picker = page.getByRole('dialog', { name: '다른 저장소 설정 가져오기' })
+  await picker.getByRole('button', { name: 'my-org 저장소 펼치기' }).click()
+  await expect(picker.getByLabel('widgets', { exact: true })).toHaveCount(0)
+  await picker.getByLabel('template', { exact: true }).check()
+  await picker.getByRole('button', { name: '가져오기', exact: true }).click()
+  await expect(settings.getByLabel('브랜치 템플릿')).toHaveValue('fix/{number}')
+  await expect(settings.getByLabel('메인 clone 경로')).toHaveValue('/repos/widgets')
+  await expect(settings.getByTestId('preview-branch')).toHaveText('fix/42')
+  const saved = () => calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/settings'))
+  expect(saved()).toEqual([])
+  await settings.getByRole('button', { name: '저장', exact: true }).click()
+  await expect(settings.getByText('저장했습니다', { exact: true })).toBeVisible()
+  expect(saved()).toEqual([expect.objectContaining({
+    path: '/projects/my-org/widgets/settings',
+    body: expect.objectContaining({ branchTemplate: 'fix/{number}', mainClonePath: '/repos/widgets', postCreateScript: 'npm ci' }),
+  })])
 })
 
 test('조직 설정: 400 field 오류는 인라인(aria-invalid), 저장 버튼 유지', async ({ page }) => {

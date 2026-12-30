@@ -41,8 +41,9 @@ export async function endPanes(
     paneIds.map(async (paneId) => {
       const found = await tauri.ptyFind(paneId)
       if (found) return killPaneTerminal(tauri, found.id, host, found.tmux ?? null)
-      if (host === undefined || !probeTmux || paneId === first) return
-      await killTmuxSession(tauri, host, remotePty(host, true, spec.cwd, { primary: false, seq: paneSeq(paneId) }).session!)
+      if (host === undefined || !probeTmux) return
+      const remote = remotePty(host, true, spec.cwd, { primary: paneId === first, seq: paneSeq(paneId), issueId: spec.issueId })
+      if (remote.ephemeral && remote.session) await killTmuxSession(tauri, host, remote.session)
     }),
   )
 }

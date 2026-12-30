@@ -1,0 +1,62 @@
+import { describe, expect, it } from 'vitest'
+import { findFiles, imageType, previewFile } from './filePreview'
+
+describe('파일 미리보기', () => {
+  it('작업 영역 안의 절대 경로·상대 경로·파일 URL과 줄 위치를 해석한다', () => {
+    expect(previewFile('C:\\Src', 'c:\\src\\a\\b.ts:20:4')).toEqual({ rel: 'a/b.ts', line: 20 })
+    expect(previewFile('C:/work', 'file:///C:/work/image%201.png')).toEqual({ rel: 'image 1.png' })
+    expect(previewFile('/work', 'file://localhost/work/한글.txt#L10-L18')).toEqual({ rel: '한글.txt', line: 10 })
+    expect(previewFile('/work', './a/b.md#L3')).toEqual({ rel: 'a/b.md', line: 3 })
+    expect(previewFile('/work', 'README.md')).toEqual({ rel: 'README.md' })
+    expect(imageType('p/TEST.JPEG')).toBe('image/jpeg')
+    expect(imageType('doc.txt')).toBeNull()
+  })
+
+  it('루트 밖, 원격 URL, Git 내부 정보, 제어 문자 경로는 읽지 않는다', () => {
+    for (const path of [
+      '/work-evil/a.png',
+      '/WORK/a.png',
+      '../secret.png',
+      './x/../../link.png',
+      '%2e%2e%2fsecret.png',
+      'file:///etc/passwd',
+      'https://example.com/a.png',
+      'file://remote/work/a.png',
+      'a/b/../.git/info',
+      '.git/config',
+      '//host/f',
+      '#a',
+      'javascript:alert(1)',
+      'hello%00.png',
+    ]) {
+      expect(previewFile('/work', path, true), path).toBeNull()
+    }
+    for (const path of [
+      'C:\\src\\..\\x.png',
+      'D:\\src\\x.png',
+      '\\\\server\\share\\x.png',
+      'C:\\src\\.GIT.\\config',
+      'C:\\src\\a:stream',
+    ]) {
+      expect(previewFile('C:\\src', path, true), path).toBeNull()
+    }
+  })
+
+  it('괄호와 공백이 있는 마크다운 경로의 끝을 찾는다', () => {
+    const line = '[코드](src/app/(tabs)/page.tsx:3) ![그림](images/화면 (1).png) [문서](README.md:12)'
+    const hits = findFiles(line, '/work')
+    expect(hits.map((h) => h.file)).toEqual([
+      { rel: 'src/app/(tabs)/page.tsx', line: 3 },
+      { rel: 'images/화면 (1).png' },
+      { rel: 'README.md', line: 12 },
+    ])
+    for (const { start, text } of hits) expect(line.slice(start, start + text.length)).toBe(text)
+  })
+
+  it('문장과 마크다운 내 파일 링크만 식별한다', () => {
+    const line = '완료 src/index.ts:5, [그림](./images/a%20b.png) "한글 경로.txt" https://host/secret.png /outside/oops.md'
+    const hits = findFiles(line, '/home/me')
+    expect(hits.map((h) => h.file)).toEqual([{ rel: 'src/index.ts', line: 5 }, { rel: 'images/a b.png' }, { rel: '한글 경로.txt' }])
+    for (const { start, text } of hits) expect(line.slice(start, start + text.length)).toBe(text)
+  })
+})

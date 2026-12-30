@@ -2,6 +2,9 @@
 // SSH 원격의 프로그램은 이 PC 의 브라우저를 열 수 없으므로 터미널이 대신 연다.
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import type { Terminal } from '@xterm/xterm'
+import { previewFile } from '../files/filePreview'
+import type { PreviewFile } from '../files/filePreview'
+import { fileLinks } from './fileLinks'
 
 /** Ctrl(macOS 는 Cmd)을 누른 클릭만 연다 — 선택하려고 누른 클릭으로 열지 않게(Windows Terminal·VS Code 와 같다) */
 export function wantsOpen(e: MouseEvent): boolean {
@@ -19,10 +22,15 @@ export function isWebUrl(uri: string): boolean {
 }
 
 /** 일반 URL 은 WebLinksAddon 으로 찾고, OSC 8 링크는 xterm 기본 처리(confirm + window.open — 앱에서 열리지 않는다)를 바꾼다 */
-export function attachLinks(t: Terminal, open: (url: string) => void): void {
+export function attachLinks(t: Terminal, open: (url: string) => void, preview?: { root: string; open(file: PreviewFile): void }): void {
   const activate = (e: MouseEvent, uri: string) => {
-    if (wantsOpen(e) && isWebUrl(uri)) open(uri)
+    if (!wantsOpen(e)) return
+    if (isWebUrl(uri)) return open(uri)
+    if (!preview) return
+    const file = previewFile(preview.root, uri, true)
+    if (file) preview.open(file)
   }
   t.loadAddon(new WebLinksAddon(activate))
-  t.options.linkHandler = { activate, allowNonHttpProtocols: false }
+  t.options.linkHandler = { activate, allowNonHttpProtocols: !!preview }
+  if (preview) t.registerLinkProvider?.({ provideLinks: (row, give) => give(fileLinks(t, row, preview.root, preview.open)) })
 }

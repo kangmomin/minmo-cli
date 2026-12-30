@@ -9,6 +9,7 @@ import { useUiStore } from '../../store/ui'
 import { useAgentStore } from '../agents/agentStore'
 import { ago } from '../agents/overview'
 import type { AgentRow } from '../agents/overview'
+import { PreviewText } from '../files/PreviewLink'
 import { parseLastReply, replyPreview } from './claudeReply'
 
 /** Why: 기다리는 상태가 된 뒤 읽기까지의 틈 — Claude Code 가 마지막 답을 기록에 쓸 시간 */
@@ -36,7 +37,12 @@ function ReplyBox({ row, alias }: { row: AgentRow; alias: string | null }) {
   })
   const cwd = useUiStore((s) => s.worktreePathMap[issueId]?.path ?? openPath)
   // Why: 같은 작업 폴더에 Claude Code 가 여럿이면 어느 기록이 이 패널 것인지 알 수 없다
-  const crowded = useAgentStore((s) => Object.values(s.panes).filter((p) => p.agent === 'claude' && p.issueId === issueId).length > 1)
+  const open = useSetupStore((s) => s.open)
+  const crowded = useAgentStore((s) => Object.values(s.panes).filter((p) => {
+    if (p.agent !== 'claude' || aliasOfIssue(p.issueId) !== alias) return false
+    const state = open[p.issueId]
+    return p.issueId === issueId || (state?.phase === 'ready' && state.path === cwd)
+  }).length > 1)
 
   // Why: 작업 구간마다 다른 키 — 다시 작업 중이 되면 앞 작업 구간에 읽은 답을 캐시에서 꺼내지 않는다
   const span = waitingSince ?? `working-${since}`
@@ -85,7 +91,7 @@ function ReplyBox({ row, alias }: { row: AgentRow; alias: string | null }) {
   else if (q.data) {
     body = q.data.lines.map((line, i) => (
       <p key={i} className="truncate">
-        {line}
+        <PreviewText text={line} />
       </p>
     ))
     if (q.data.updatedMs !== null) when = ` · ${ago(Date.now() - q.data.updatedMs)} 전 기록`

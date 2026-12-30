@@ -145,7 +145,7 @@ describe('Workspace — 고른 이슈 없이 배경 터미널', () => {
 
   it('AC-05 고른 이슈가 없을 때 터미널은 숨김 — 탭 목록·변경·파일·메모 패널이 없고, 터미널 패널은 tabIndex -1 이며 접근성 트리에 없다', () => {
     renderWorkspace()
-    expect(within(main()).getByText('왼쪽 트리에서 이슈(또는 ★기타)를 선택하세요')).toBeInTheDocument()
+    expect(within(main()).getByText('왼쪽 목록에서 작업할 이슈나 세션을 선택하세요')).toBeInTheDocument()
     const terminal = within(main()).getByTestId('terminal-tab')
     expect(terminal.closest('[role="tabpanel"]')).toHaveAttribute('tabindex', '-1')
     expect(within(main()).queryByRole('tablist')).toBeNull()
@@ -161,7 +161,7 @@ describe('Workspace — 고른 이슈 없이 배경 터미널', () => {
   ])('EC-16 %s 에서 고른 이슈가 없으면 터미널을 두지 않는다', (_case, arrange, runtime) => {
     arrange()
     renderWorkspace({ runtime })
-    expect(within(main()).getByText('왼쪽 트리에서 이슈(또는 ★기타)를 선택하세요')).toBeInTheDocument()
+    expect(within(main()).getByText('왼쪽 목록에서 작업할 이슈나 세션을 선택하세요')).toBeInTheDocument()
     expect(screen.queryByTestId('terminal-tab')).toBeNull()
   })
 

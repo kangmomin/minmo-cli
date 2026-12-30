@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { activeTabOf, isPaneTree, leaf, leafIds, selectedTabId, splitPane, tabList } from '../features/terminal/panes'
 import type { PaneNode, PaneTree, TabsNode, TermTab } from '../features/terminal/panes'
 import { DEFAULT_CORE_ID } from '../lib/defaultWorkspace'
-import { applySharedUi } from './shared'
+import { applySharedUi, pickSharedUi } from './shared'
 import { reconcileIssuePanes, useUiStore } from './ui'
 import type { IssuePanes } from './ui'
 
@@ -16,6 +16,15 @@ const SPLIT = { tree: { kind: 'split' as const, dir: 'row' as const, a: { kind: 
 
 beforeEach(() => {
   useUiStore.setState({ tab: 'terminal', panes: {}, terminalIds: {}, startedTerminals: {}, focusRequest: null, selectedIssueId: null, selectSeq: 0 })
+})
+
+it('다른 화면에서 분할 비율을 복원할 때 해당 패널의 구성을 유지한다', () => {
+  useUiStore.setState({ panes: { [ID]: { ...SPLIT, focused: P1 } } })
+  useUiStore.getState().resizePane(ID, P2, 0.55)
+  const shared = pickSharedUi(useUiStore.getState())
+  useUiStore.setState({ panes: {} })
+  applySharedUi(shared)
+  expect(useUiStore.getState().panes[ID].tree).toEqual({ ...SPLIT.tree, ratio: 0.55 })
 })
 
 const request = () => useUiStore.getState().focusRequest

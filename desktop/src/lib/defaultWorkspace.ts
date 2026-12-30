@@ -1,4 +1,4 @@
-import { worktreeId } from '@minmo/core'
+import { sessionKind, worktreeId } from '@minmo/core'
 import type { IssueTarget } from '@minmo/core'
 
 import type { WorkTab } from '../store/ui'
@@ -17,10 +17,16 @@ export function isDefaultIssueId(id: string): boolean {
   return id === DEFAULT_CORE_ID || id.endsWith(`|${DEFAULT_CORE_ID}`)
 }
 
+export function sessionKindOfId(id: string) {
+  return sessionKind(id.slice(id.lastIndexOf('#') + 1))
+}
+
 export function hasTerminalTabs(id: string): boolean {
-  return isDefaultIssueId(id) || id.endsWith('#etc')
+  return isDefaultIssueId(id) || id.endsWith('#etc') || !!sessionKindOfId(id)
 }
 
 export function workTabOf(id: string, tab: WorkTab): WorkTab {
+  const kind = sessionKindOfId(id)
+  if (kind && (tab === 'issue' || tab === 'notes' || (tab === 'changes' && kind.startsWith('folder')))) return 'terminal'
   return isDefaultIssueId(id) ? 'terminal' : tab
 }

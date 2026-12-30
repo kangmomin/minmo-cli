@@ -29,6 +29,7 @@ export interface MinmoMockHandle {
   installCalls: number
   /** 다음 pickFolder 가 돌려줄 폴더(null = 취소) */
   pickedFolder: string | null
+  seedFolder(path: string, files?: Record<string, string>): void
   /** 실행한 git 명령(인자 목록) */
   gitCalls: string[][]
   setWorktreeBranch(cwd: string, branch: string): void
@@ -120,6 +121,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
   }
   let tailscaleLoginPending = false
   const tailscaleListeners = new Set<(e: TailscaleLogEvent) => void>()
+  const bare = new Set<string>()
   const paths = new Set<string>()
   // 파일 탭: "root\nrel" → 내용. worktree 를 만들면 README.md 가 생긴 것으로 본다
   const textFiles = new Map<string, string>()
@@ -214,6 +216,10 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
     },
     installCalls: 0,
     pickedFolder: null,
+    seedFolder: (path, files = {}) => {
+      paths.add(path)
+      for (const [rel, content] of Object.entries(files)) textFiles.set(fileKey(path, rel), content)
+    },
     gitCalls: [],
     setWorktreeBranch(cwd, branch) {
       if (!worktrees.has(cwd)) throw new Error(`worktree 없음: ${cwd}`)
@@ -288,12 +294,14 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
         return ok()
       case 'clone': {
         const target = a[a.length - 1]
+        if (a.includes('--no-checkout')) bare.add(target)
         paths.add(target)
         repos.add(target)
         branches.add('main')
         return ok()
       }
       case 'rev-parse':
+        if (a.includes('--is-bare-repository')) return ok(cwd && bare.has(cwd) ? 'true' : 'false')
         if (a.includes('--git-dir')) {
           return cwd && (repos.has(cwd) || worktrees.has(cwd)) ? ok('.git\n') : fail('fatal: not a git repository', 128)
         }
@@ -596,6 +604,12 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
 
     homeDir: async () => home,
     platform: async () => platform,
+    isDirectory: async (p) => paths.has(p),
+    readImageFile: async (root, rel) => {
+      const data = textFiles.get(fileKey(root, rel))
+      if (data === undefined) throw '파일이 아닙니다'
+      return data
+    },
     pathExists: async (p) => paths.has(p),
     removeDir: async (p) => {
       paths.delete(p)

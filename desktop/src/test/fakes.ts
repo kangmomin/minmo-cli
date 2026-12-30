@@ -93,6 +93,8 @@ export function createFakeTauri(overrides: Partial<TauriApi> = {}) {
     },
     homeDir: async () => '/home/u',
     platform: async () => 'linux',
+    isDirectory: async () => false,
+    readImageFile: async () => '',
     pathExists: async () => false,
     removeDir: async () => {},
     copyTree: async () => 0,

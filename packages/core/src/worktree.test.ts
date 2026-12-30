@@ -240,6 +240,7 @@ async function simGit(sim: Sim, args: string[], opts?: RunOptions): Promise<CmdR
 type SetupOpts = {
   sim?: Partial<Sim>
   mainExists?: boolean
+  original?: string
   values?: Partial<SettingsValues>
   home?: string
   platform?: 'linux' | 'win32' | 'darwin'
@@ -298,6 +299,7 @@ function setup(o: SetupOpts = {}) {
   const svc = createWorktreeService({
     tauri,
     getEffective,
+    originalFolder: async () => o.original,
     defaultBranch,
     pathStore,
     home: o.home ?? HOME,
@@ -338,6 +340,53 @@ function setup(o: SetupOpts = {}) {
   }
   return { sim, tauri, svc, store, pathStore, getEffective, defaultBranch, logs, cmds, find, isAdd, isRemove, indexOf, callOrder, creation }
 }
+
+describe('원본과 이슈 없는 세션', () => {
+  const original = { ...ETC, key: 'original-abcdef012345', title: '실험 1' }
+
+  it('첫 원본 세션만 bare의 기본 브랜치를 체크아웃하고 다음 세션에 같은 폴더를 제공한다', async () => {
+    const t = setup({ values: { postCreateScriptPosix: 'do-not-run' }, sim: { local: new Set(['main']) } })
+    const [first, second] = await Promise.all([t.svc.openIssue(original), t.svc.openIssue({ ...original, key: 'original-abcdef012346' })])
+    expect(first).toMatchObject({ created: true, path: MAIN.replace('_main', '_original'), branch: 'main' })
+    expect(second).toMatchObject({ created: false, path: first.path, branch: first.branch })
+    expect(t.find(t.isAdd)).toHaveLength(1)
+    expect(t.tauri.scriptRun).not.toHaveBeenCalled()
+    expect(t.pathStore.set).not.toHaveBeenCalled()
+    await expect(t.svc.deleteWorktree(original, { confirmed: true })).rejects.toThrow('원본 폴더')
+    expect(t.find(t.isRemove)).toEqual([])
+  })
+
+  it('기존 원본의 현재 브랜치를 전환하지 않고 서버와 연결되지 않아도 연다', async () => {
+    const t = setup({ mainExists: true, original: MAIN, sim: { mainCheckedOut: true, head: 'my-work' } })
+    expect(await t.svc.openIssue(original)).toMatchObject({ created: false, path: MAIN, branch: 'my-work' })
+    expect(t.getEffective).not.toHaveBeenCalled()
+    expect(t.find((a) => !['rev-parse', 'symbolic-ref'].includes(a[0]))).toEqual([])
+  })
+
+  it('일반 폴더를 사용할 때 Git 명령과 스크립트를 실행하지 않는다', async () => {
+    const t = setup({ original: '/abc' })
+    for (const key of ['folder-abcdef012345', 'folder-original-abcdef012346']) {
+      const target = { ...original, key }
+      expect(await t.svc.openIssue(target)).toMatchObject({ created: false, path: '/abc', branch: '' })
+      await expect(t.svc.rerunScript(target)).rejects.toThrow('원본 폴더')
+      await expect(t.svc.deleteWorktree(target)).rejects.toThrow('원본 폴더')
+    }
+    expect(t.cmds()).toEqual([])
+    expect(t.tauri.removeDir).not.toHaveBeenCalled()
+  })
+
+  it('같은 제목, 브랜치·키가 없는 템플릿에서도 각 세션을 별도 작업 폴더에 연다', async () => {
+    const t = setup({ values: { worktreePath: '~/projects/{repo}/scratch' } })
+    const target = { ...original, key: 'session-abcdef012345', title: '../제목 @{}' }
+    const a = await t.svc.openIssue(target)
+    const b = await t.svc.openIssue({ ...target, key: 'session-abcdef012346' })
+    expect(a.branch).toBe('minmo/session-abcdef012345')
+    expect(a.path).toBe('/home/u/projects/Repo-A/scratch/session-abcdef012345')
+    expect(b.branch).not.toBe(a.branch)
+    expect(b.path).not.toBe(a.path)
+    expect(t.find(t.isAdd)).toHaveLength(2)
+  })
+})
 
 // ── 이슈 열기 ────────────────────────────────────────────────────
 describe('openIssue — AC-05 전역 기본 설정, 미clone 저장소', () => {
@@ -503,12 +552,12 @@ describe('openIssue — 중단 조건', () => {
 })
 
 describe('openIssue — EC-10 부분 실패 정리: 이번 실행이 새로 만든 경로만', () => {
-  it('clone 네트워크 실패 → stderr 로그, 새로 만든 _main 정리, worktree·스크립트 없음', async () => {
+  it('clone 네트워크 실패 → stderr 로그, 소유권이 불명확한 폴더 유지, worktree·스크립트 없음', async () => {
     const stderr = "fatal: unable to access 'https://github.com/MyOrg/Repo-A.git/': Could not resolve host: github.com"
     const t = setup({ sim: { failClone: stderr }, values: { postCreateScriptPosix: 'npm ci' } })
     await expect(t.svc.openIssue(ISSUE42)).rejects.toMatchObject({ code: 'git_failed' })
     expect(t.logs.some((l) => l.status === 'error' && (l.message ?? '').includes('Could not resolve host'))).toBe(true)
-    expect(t.tauri.removeDir).toHaveBeenCalledWith(MAIN)
+    expect(t.tauri.removeDir).not.toHaveBeenCalled()
     expect(t.find(t.isAdd)).toHaveLength(0)
     expect(t.tauri.scriptRun).not.toHaveBeenCalled()
     expect(t.pathStore.set).not.toHaveBeenCalled()
@@ -522,10 +571,10 @@ describe('openIssue — EC-10 부분 실패 정리: 이번 실행이 새로 만�
     expect(t.find(t.isAdd)).toHaveLength(0)
   })
 
-  it('worktree add 실패 → 남은 worktree 디렉터리만 정리, 기존 _main 은 보존', async () => {
+  it('worktree add 실패 → 다른 창에서 만들었을 수 있는 경로와 기존 _main 보존', async () => {
     const t = setup({ mainExists: true, sim: { failWorktreeAdd: 'fatal: could not create leading directories' }, values: { postCreateScriptPosix: 'npm ci' } })
     await expect(t.svc.openIssue(ISSUE42)).rejects.toMatchObject({ code: 'git_failed' })
-    expect(t.tauri.removeDir).toHaveBeenCalledWith(WT42)
+    expect(t.tauri.removeDir).not.toHaveBeenCalledWith(WT42)
     expect(t.tauri.removeDir).not.toHaveBeenCalledWith(MAIN)
     expect(t.tauri.scriptRun).not.toHaveBeenCalled()
     expect(t.pathStore.set).not.toHaveBeenCalled()
@@ -657,18 +706,14 @@ describe('openIssue — 부분 clone · sparse 체크아웃', () => {
     await t.svc.openIssue(ISSUE42)
     const calls = t.tauri.gitRun.mock.calls.map(([args]) => args)
     const i = calls.findIndex((a) => a[0] === 'clone')
-    expect(calls[i]).toEqual(['clone', '--filter=blob:none', '--no-checkout', 'https://github.com/MyOrg/Repo-A.git', MAIN])
-    expect(calls[i + 1]).toEqual(['-C', MAIN, 'config', 'core.bare', 'true'])
+    expect(calls[i]).toEqual(['clone', '--filter=blob:none', '--no-checkout', '--config', 'core.bare=true', 'https://github.com/MyOrg/Repo-A.git', MAIN])
   })
 
-  it('bare 표시가 실패하면 clone 실패처럼 새로 만든 메인 clone 을 정리한다', async () => {
-    const t = setup()
-    const base = t.tauri.gitRun.getMockImplementation()!
-    t.tauri.gitRun.mockImplementation(async (args, opts) =>
-      args.includes('core.bare') ? fail('error: could not lock config file', 255) : base(args, opts),
-    )
-    await expect(t.svc.openIssue(ISSUE42)).rejects.toMatchObject({ code: 'git_failed', message: 'error: could not lock config file' })
-    expect(t.tauri.removeDir).toHaveBeenCalledWith(MAIN)
+  it('다른 창에서 같은 경로를 먼저 복제한 경우에도 그 창의 원본을 지우지 않는다', async () => {
+    const t = setup({ sim: { failClone: 'fatal: destination path already exists and is not an empty directory' } })
+    await expect(t.svc.openIssue(ISSUE42)).rejects.toMatchObject({ code: 'git_failed' })
+    expect(t.sim.existing.has(MAIN)).toBe(true)
+    expect(t.tauri.removeDir).not.toHaveBeenCalled()
     expect(t.find(t.isAdd)).toHaveLength(0)
   })
 

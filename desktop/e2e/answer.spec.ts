@@ -87,6 +87,28 @@ test('EC-18 AC-01 AC-02 AC-09 토글: 목록·카드·터미널 하나, 카드 �
   expect([after.spawns, after.finds]).toEqual([before.spawns, before.finds])
 })
 
+test('자동 넘어가기를 끄면 답변 후에도 현재 세션을 유지하고 직접 이동할 수 있다', async ({ page }) => {
+  await login(page)
+  await expandWidgets(page)
+  await twoSessions(page)
+  const toggle = list(page).getByRole('switch', { name: '자동 넘어가기' })
+  await expect(toggle).toBeInViewport()
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await answerButton(page).click()
+  await page.keyboard.type('yes')
+  await page.keyboard.press('Enter')
+  await emit(page, 2, title('◐ 문서 정리'))
+  await expect(card(page)).toContainText('작업 중')
+  await page.waitForTimeout(3500)
+  await expect(header(page)).toContainText('기타')
+  await page.getByTestId('answer-skip').click()
+  await expect(header(page)).toContainText('#42 Add login')
+  await page.reload()
+  await expect(page.getByTestId('answer-toggle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(toggle).not.toBeChecked()
+})
+
 test('AC-05 EC-25 답을 보내 작업 중이 되면 2초 뒤 다음 세션 — 포커스는 카드 제목, 이어 친 글자·Space·Enter 는 어느 PTY 로도 가지 않고, Tab → [이 세션에 답하기] → Enter 뒤에는 새 PTY 로만 간다', async ({ page }) => {
   await login(page)
   await expandWidgets(page)

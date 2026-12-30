@@ -3,7 +3,7 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 
 import { DEFAULT_AGENT_COMMANDS, LAUNCH_KINDS } from '../features/agents/launch'
 import type { LaunchKind } from '../features/agents/launch'
-import { activeTabOf, addTab, closePane, isPaneTree, leaf, leafIds, removeTab, selectedTabId, splitPane, tabList, tabOfPane } from '../features/terminal/panes'
+import { activeTabOf, addTab, closePane, isPaneTree, leaf, leafIds, removeTab, resizeSplit, selectedTabId, splitPane, tabList, tabOfPane } from '../features/terminal/panes'
 import type { PaneTree, SplitDir } from '../features/terminal/panes'
 import type { WorktreeEntry, WorktreePathStore } from '@minmo/core'
 import { hasTerminalTabs, workTabOf } from '../lib/defaultWorkspace'
@@ -85,6 +85,11 @@ export type AgentsView = {
 }
 export const DEFAULT_AGENTS_VIEW: AgentsView = { statuses: [], agents: [], query: '', subagentsOnly: false, sort: 'status', group: 'none' }
 
+const clampPreview = (n: unknown) => typeof n === 'number' && Number.isFinite(n) ? Math.max(0.3, Math.min(0.8, n)) : 0.6
+export const TAB_GAP = { min: 0, max: 24, default: 4 }
+function clampTabGap(n: unknown): number {
+  return typeof n === 'number' && Number.isFinite(n) ? Math.max(TAB_GAP.min, Math.min(TAB_GAP.max, Math.round(n))) : TAB_GAP.default
+}
 export const clampFontSize = (n: unknown): number =>
   typeof n === 'number' && Number.isFinite(n) ? Math.min(FONT_SIZE.max, Math.max(FONT_SIZE.min, Math.round(n))) : FONT_SIZE.default
 export const clampSidebarWidth = (n: unknown): number =>
@@ -105,6 +110,10 @@ export interface UiState {
   theme: Theme
   /** 터미널·파일 편집기의 글자 크기(px, persist) */
   fontSize: number
+  previewRatio: number
+  setPreviewRatio(value: number): void
+  tabGap: number
+  setTabGap(n: number): void
   /** 사이드바 폭(px, persist) */
   sidebarWidth: number
   /** 에이전트가 끝났거나 입력을 기다릴 때 OS 알림을 띄운다(persist) */
@@ -121,8 +130,6 @@ export interface UiState {
   peerSync: boolean
   /** [에이전트 실행] 대화상자를 열 이슈(트리 메뉴에서 요청 — 그 이슈의 작업 폴더가 준비되면 열린다) */
   launchRequest: string | null
-  /** 트리에 에이전트가 있는 이슈만 보인다(저장하지 않는다 — 에이전트 현황은 실행 중에만 있다) */
-  treeAgentsOnly: boolean
   /** 트리의 이슈를 에이전트 상태가 급한 순으로 놓는다(#98, persist) */
   treeSortByStatus: boolean
   panes: Record<string, IssuePanes>
@@ -139,6 +146,7 @@ export interface UiState {
   viewMode: ViewMode
   /** Why: 답변 모드에 들어가기 전의 탭 — 기본 보기로 돌아가면 되돌린다(#122) */
   tabBeforeAnswer: WorkTab
+  answerAutoAdvance: boolean
   summaryClaudeReply: boolean
   summaryJev: boolean
   /** 상단 바·이슈 헤더·답변 요약을 한 줄로 줄여 터미널을 넓힌다(persist, 이 기기 전체) */
@@ -148,6 +156,7 @@ export interface UiState {
 
   setExpanded(id: string, v: boolean): void
   setViewMode(m: ViewMode): void
+  setAnswerAutoAdvance(v: boolean): void
   setSummaryClaudeReply(v: boolean): void
   setSummaryJev(v: boolean): void
   setCompact(v: boolean): void
@@ -163,7 +172,6 @@ export interface UiState {
   setAgentNotify(v: boolean): void
   setShowUsage(v: boolean): void
   setAgentsView(patch: Partial<AgentsView>): void
-  setTreeAgentsOnly(v: boolean): void
   setTreeSortByStatus(v: boolean): void
   setAgentCommand(kind: LaunchKind, command: string): void
   setLastLaunchKind(kind: LaunchKind): void
@@ -195,6 +203,7 @@ export interface UiState {
   ensurePanes(issueId: string): void
   /** 이슈의 첫 패널(first) — 없으면(이전 버전의 상태) 지금 첫 패널로 한 번 채운다. 패널이 없으면 null */
   firstPane(issueId: string): string | null
+  resizePane(issueId: string, divider: string, ratio: number): void
   splitPane(issueId: string, paneId: string, dir: SplitDir): void
   closePane(issueId: string, paneId: string): void
   focusPane(issueId: string, paneId: string): void
@@ -217,11 +226,14 @@ export const useUiStore = create<UiState>()(
       terminalIds: {},
       theme: 'ghostty',
       fontSize: FONT_SIZE.default,
+      previewRatio: 0.6,
+      setPreviewRatio: (value) => set({ previewRatio: clampPreview(value) }),
+      tabGap: TAB_GAP.default,
+      setTabGap: (n) => set({ tabGap: clampTabGap(n) }),
       sidebarWidth: SIDEBAR_WIDTH.default,
       agentNotify: true,
       showUsage: true,
       agentsView: DEFAULT_AGENTS_VIEW,
-      treeAgentsOnly: false,
       treeSortByStatus: false,
       agentCommands: DEFAULT_AGENT_COMMANDS,
       lastLaunchKind: 'claude',
@@ -232,6 +244,7 @@ export const useUiStore = create<UiState>()(
       focusRequest: null,
       viewMode: 'normal',
       tabBeforeAnswer: 'terminal',
+      answerAutoAdvance: true,
       summaryClaudeReply: true,
       summaryJev: false,
       compact: false,
@@ -241,6 +254,7 @@ export const useUiStore = create<UiState>()(
         if (viewMode === s.viewMode) return
         set(viewMode === 'answer' ? { viewMode, tabBeforeAnswer: s.tab, tab: 'terminal' } : { viewMode, tab: s.tabBeforeAnswer })
       },
+      setAnswerAutoAdvance: (answerAutoAdvance) => set({ answerAutoAdvance }),
       setSummaryClaudeReply: (summaryClaudeReply) => set({ summaryClaudeReply }),
       setSummaryJev: (summaryJev) => set({ summaryJev }),
       setCompact: (compact) => set({ compact }),
@@ -275,7 +289,6 @@ export const useUiStore = create<UiState>()(
       setAgentNotify: (agentNotify) => set({ agentNotify }),
       setShowUsage: (showUsage) => set({ showUsage }),
       setAgentsView: (patch) => set((s) => ({ agentsView: { ...s.agentsView, ...patch } })),
-      setTreeAgentsOnly: (treeAgentsOnly) => set({ treeAgentsOnly }),
       setTreeSortByStatus: (treeSortByStatus) => set({ treeSortByStatus }),
       setAgentCommand: (kind, command) => set((s) => ({ agentCommands: { ...s.agentCommands, [kind]: command } })),
       setLastLaunchKind: (lastLaunchKind) => set({ lastLaunchKind }),
@@ -383,6 +396,12 @@ export const useUiStore = create<UiState>()(
         set((s) => (s.panes[issueId] === cur ? { panes: { ...s.panes, [issueId]: { ...cur, first } } } : s))
         return first
       },
+      resizePane: (issueId, divider, ratio) => set((s) => {
+        const cur = s.panes[issueId]
+        if (!cur?.tree) return s
+        const tree = resizeSplit(cur.tree, divider, ratio)
+        return tree === cur.tree ? s : { panes: { ...s.panes, [issueId]: { ...cur, tree } } }
+      }),
       splitPane: (issueId, paneId, dir) =>
         set((s) => {
           const cur = s.panes[issueId]
@@ -499,6 +518,8 @@ export const useUiStore = create<UiState>()(
         worktreePathMap: s.worktreePathMap,
         theme: s.theme,
         fontSize: s.fontSize,
+        previewRatio: s.previewRatio,
+        tabGap: s.tabGap,
         sidebarWidth: s.sidebarWidth,
         agentNotify: s.agentNotify,
         showUsage: s.showUsage,
@@ -509,6 +530,7 @@ export const useUiStore = create<UiState>()(
         peerSync: s.peerSync,
         viewMode: s.viewMode,
         tabBeforeAnswer: s.tabBeforeAnswer,
+        answerAutoAdvance: s.answerAutoAdvance,
         summaryClaudeReply: s.summaryClaudeReply,
         summaryJev: s.summaryJev,
         compact: s.compact,
@@ -541,6 +563,9 @@ export const useUiStore = create<UiState>()(
           viewMode,
           tabBeforeAnswer: isWorkTab(state.tabBeforeAnswer) ? state.tabBeforeAnswer : current.tabBeforeAnswer,
           ...(viewMode === 'answer' ? { tab: 'terminal' as const } : {}),
+          previewRatio: clampPreview(state.previewRatio ?? current.previewRatio),
+          tabGap: clampTabGap(state.tabGap ?? current.tabGap),
+          answerAutoAdvance: typeof state.answerAutoAdvance === 'boolean' ? state.answerAutoAdvance : current.answerAutoAdvance,
           summaryClaudeReply: typeof state.summaryClaudeReply === 'boolean' ? state.summaryClaudeReply : current.summaryClaudeReply,
           summaryJev: typeof state.summaryJev === 'boolean' ? state.summaryJev : current.summaryJev,
           compact: typeof state.compact === 'boolean' ? state.compact : current.compact,

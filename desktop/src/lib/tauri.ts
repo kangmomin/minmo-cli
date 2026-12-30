@@ -272,6 +272,7 @@ export interface TauriApi extends WorktreeHost, GhHost {
 
   homeDir(): Promise<string>
   platform(): Promise<Platform>
+  isDirectory(path: string): Promise<boolean>
   pathExists(path: string): Promise<boolean>
   /** 재귀 삭제 — EC-10 "이번 실행이 새로 만든 경로" 정리에만 사용 */
   removeDir(path: string): Promise<void>
@@ -289,6 +290,7 @@ export interface TauriApi extends WorktreeHost, GhHost {
 
   /** 파일 탭 — root(worktree) 아래의 상대 경로('/' 구분)만 다룬다. 실패 사유는 file_too_large 같은 코드로 시작한다 */
   listDir(root: string, rel: string): Promise<DirEntry[]>
+  readImageFile(root: string, rel: string): Promise<string>
   readTextFile(root: string, rel: string): Promise<TextFile>
   /** expected 가 있으면 읽은 뒤 바뀌지 않았을 때만 저장(file_changed), create 면 새 파일만(file_exists). 새 version 을 돌려준다 */
   writeTextFile(root: string, rel: string, content: string, opts?: { expected?: string; create?: boolean }): Promise<string>
@@ -384,6 +386,7 @@ export const TAURI_COMMANDS = {
   keychainDelete: 'keychain_delete',
   homeDir: 'home_dir',
   platform: 'os_platform',
+  isDirectory: 'is_directory',
   pathExists: 'path_exists',
   removeDir: 'remove_dir',
   copyTree: 'copy_tree',
@@ -393,6 +396,7 @@ export const TAURI_COMMANDS = {
   removeFileIn: 'remove_file_in',
   openDir: 'open_dir',
   listDir: 'fs_list_dir',
+  readImageFile: 'fs_read_image',
   readTextFile: 'fs_read_text',
   writeTextFile: 'fs_write_text',
   createDir: 'fs_create_dir',
@@ -521,6 +525,7 @@ export function createTauriApi(): TauriApi {
 
     homeDir: () => call(C.homeDir),
     platform: () => call(C.platform),
+    isDirectory: (path) => call(C.isDirectory, { path }),
     pathExists: (path) => call(C.pathExists, { path }),
     removeDir: (path) => call(C.removeDir, { path }),
     copyTree: (src, dst) => call(C.copyTree, { src, dst }),
@@ -530,6 +535,7 @@ export function createTauriApi(): TauriApi {
     removeFileIn: (root, rel) => call(C.removeFileIn, { root, rel }),
     openDir: (path) => call(C.openDir, { path }),
     listDir: (root, rel) => call(C.listDir, { root, rel }),
+    readImageFile: (root, rel) => call(C.readImageFile, { root, rel }),
     readTextFile: (root, rel) => call(C.readTextFile, { root, rel }),
     writeTextFile: (root, rel, content, opts) => call(C.writeTextFile, { root, rel, content, expected: opts?.expected ?? null, create: opts?.create ?? false }),
     createDir: (root, rel) => call(C.createDir, { root, rel }),

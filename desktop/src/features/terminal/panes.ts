@@ -6,7 +6,7 @@
 /** row = 좌우(오른쪽에 새 패널), col = 상하(아래에 새 패널) */
 export type SplitDir = 'row' | 'col'
 
-export type PaneNode = { kind: 'leaf'; id: string } | { kind: 'split'; dir: SplitDir; a: PaneNode; b: PaneNode }
+export type PaneNode = { kind: 'leaf'; id: string } | { kind: 'split'; dir: SplitDir; ratio?: number; a: PaneNode; b: PaneNode }
 
 export const leaf = (id: string): PaneNode => ({ kind: 'leaf', id })
 
@@ -24,6 +24,7 @@ function isPaneNode(v: unknown, seen: Set<string>): boolean {
     seen.add(v.id)
     return true
   }
+  if (v.ratio !== undefined && (typeof v.ratio !== 'number' || !Number.isFinite(v.ratio))) return false
   return v.kind === 'split' && (v.dir === 'row' || v.dir === 'col') && isPaneNode(v.a, seen) && isPaneNode(v.b, seen)
 }
 
@@ -133,6 +134,32 @@ export function effectivePane(p: { tree: PaneTree | null; focused: string | null
   return p?.focused != null && ids.includes(p.focused) ? p.focused : (ids[0] ?? null)
 }
 
+const ratioOf = (value = 0.5) => Number.isFinite(value) ? Math.min(0.9, Math.max(0.1, value)) : 0.5
+
+function firstLeaf(node: PaneNode): string {
+  return node.kind === 'leaf' ? node.id : firstLeaf(node.a)
+}
+
+// Why: 각 경계 오른쪽(아래) 첫 패널의 id는 한 트리에서 유일하고 다른 탭을 수정하지 않는다.
+export function resizeSplit(tree: PaneTree, id: string, ratio: number): PaneTree {
+  if (!isPaneTree(tree)) return tree
+  const resize = (node: PaneNode): PaneNode => {
+    if (node.kind === 'leaf') return node
+    if (firstLeaf(node.b) === id) return { ...node, ratio: ratioOf(ratio) }
+    const a = resize(node.a)
+    const b = a === node.a ? resize(node.b) : node.b
+    return a === node.a && b === node.b ? node : { ...node, a, b }
+  }
+  if (tree.kind !== 'tabs') return resize(tree)
+  const tabs = tree.tabs.map((tab) => {
+    const node = resize(tab.node)
+    return node === tab.node ? tab : { ...tab, node }
+  })
+  return tabs.every((tab, i) => tab === tree.tabs[i]) ? tree : { ...tree, tabs }
+}
+
+export type PaneDivider = { id: string; dir: SplitDir; ratio: number; rect: Omit<PaneRect, 'id'> }
+
 /** 패널 위치(부모 대비 비율 0~1) */
 export type PaneRect = { id: string; x: number; y: number; w: number; h: number }
 
@@ -140,11 +167,15 @@ export type PaneRect = { id: string; x: number; y: number; w: number; h: number 
  * 트리를 평면 사각형 목록으로 펼친다. 패널은 이 목록을 id 로 key 해 같은 부모 아래 절대 배치한다 —
  * 트리 모양대로 중첩 렌더하면 분할할 때 기존 패널이 다시 마운트돼 PTY 가 새로 만들어지기 때문이다
  */
-export function layoutPanes(tree: PaneNode | null, rect: Omit<PaneRect, 'id'> = { x: 0, y: 0, w: 1, h: 1 }): PaneRect[] {
+export function layoutPanes(tree: PaneNode | null, rect: Omit<PaneRect, 'id'> = { x: 0, y: 0, w: 1, h: 1 }, dividers?: PaneDivider[], draft?: { id: string; ratio: number } | null): PaneRect[] {
   if (!tree) return []
   if (tree.kind === 'leaf') return [{ id: tree.id, ...rect }]
   const { x, y, w, h } = rect
-  return tree.dir === 'row'
-    ? [...layoutPanes(tree.a, { x, y, w: w / 2, h }), ...layoutPanes(tree.b, { x: x + w / 2, y, w: w / 2, h })]
-    : [...layoutPanes(tree.a, { x, y, w, h: h / 2 }), ...layoutPanes(tree.b, { x, y: y + h / 2, w, h: h / 2 })]
+  const id = firstLeaf(tree.b)
+  const ratio = ratioOf(draft?.id === id ? draft.ratio : tree.ratio)
+  dividers?.push({ id, dir: tree.dir, ratio, rect })
+  const [a, b] = tree.dir === 'row'
+    ? [{ x, y, w: w * ratio, h }, { x: x + w * ratio, y, w: w * (1 - ratio), h }]
+    : [{ x, y, w, h: h * ratio }, { x, y: y + h * ratio, w, h: h * (1 - ratio) }]
+  return [...layoutPanes(tree.a, a, dividers, draft), ...layoutPanes(tree.b, b, dividers, draft)]
 }

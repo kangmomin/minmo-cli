@@ -117,6 +117,7 @@ function world(o: { agents?: PaneAgent[]; started?: string[]; tab?: WorkTab; rea
     selectedIssueId: o.selected ?? A,
     tab: o.tab ?? 'notes',
     viewMode: 'normal',
+    answerAutoAdvance: true,
     tabBeforeAnswer: 'terminal',
     expanded: {},
     focusRequest: null,
@@ -225,6 +226,19 @@ describe('화면(AC-02 · AC-03 · AC-04 · AC-08)', () => {
     expect(rows()[0]).not.toHaveAttribute('aria-current')
     expect(within(list()).getByRole('heading', { name: /기다리는 세션 2/ })).toBeInTheDocument()
     expect(within(list()).getByRole('heading', { name: /작업 중 1/ })).toBeInTheDocument()
+  })
+
+  it('자동 넘어가기 버튼에 포커스가 남아도 작업 중인 세션은 상태에 맞게 이동한다', async () => {
+    world({ agents: [done(A1, 65_000), busy(B1)] })
+    const { user } = renderApp()
+    await user.click(toggle())
+    const advance = within(list()).getByRole('switch', { name: '자동 넘어가기' })
+    await user.click(advance)
+    await user.unhover(advance)
+    expect(advance).toHaveFocus()
+    act(() => useAgentStore.setState({ panes: { [A1]: busy(A1), [B1]: attention(B1, 30_000) } }))
+    await waitFor(() => expect(within(list()).getByRole('list', { name: '기다리는 세션 1' })).toHaveTextContent('#2 문서'))
+    expect(within(list()).getByRole('list', { name: '작업 중 1' })).toHaveTextContent('#1 로그인')
   })
 
   it('AC-03 줄을 누르면 그 세션을 보이고 그 터미널이 키 입력을 받는다', async () => {

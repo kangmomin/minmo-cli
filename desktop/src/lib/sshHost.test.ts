@@ -38,6 +38,15 @@ describe('remotePty', () => {
     expect(remotePty('h', true, '/w/t', { primary: false, seq: 3 })).toEqual({ host: 'h', session: `${name}-p3`, ephemeral: true })
   })
 
+  it('같은 폴더의 원본 세션은 tmux를 따로 쓰고 다시 열지 않아도 패널별로 찾을 수 있다', () => {
+    const remote = (issueId: string, cwd = '/w/app', seq = 1) => remotePty('h', true, cwd, { primary: true, seq, issueId })
+    const id = 'me/app#original-123456789abc'
+    expect(remote(id).ephemeral).toBe(true)
+    expect(remote(id).session).toBe(remote(id, '').session)
+    expect(remote(id).session).not.toBe(remote('me/app#original-123456789abd').session)
+    expect(remote(id).session).not.toBe(remote(id, '/w/app', 2).session)
+  })
+
   it('tmux 가 없으면 로그인 셸', () => {
     expect(remotePty('h', false, '/w/t', { primary: true, seq: 1 })).toEqual({ host: 'h', session: null, ephemeral: false })
   })
@@ -233,6 +242,19 @@ describe('원격 파일 탭 작업', () => {
     ])
   })
 
+  it('일반 폴더 확인과 이미지 읽기는 최상위 하위 폴더에서도 가능하고 링크와 상위 경로는 금지한다', async () => {
+    const { ops, tauri } = setup(PROBE, { sshExec: async () => ok('AAEC\nAw==\n') })
+    expect(await ops.isDirectory('/project')).toBe(true)
+    expect(tauri.sshExec.mock.calls[0][1]).toEqual(['test', '-d', '/project'])
+    expect(await ops.readImageFile('/project', '그림 1.png')).toBe('AAECAw==')
+    expect(tauri.sshExec.mock.calls[1][2]?.stdin).toContain('nolink')
+    expect(tauri.sshExec.mock.calls[1][2]?.stdin).toContain('5242880')
+    await expect(ops.readImageFile('/project', '../x')).rejects.toThrow()
+    await expect(ops.readImageFile('/project', '.git/config')).rejects.toThrow()
+    await expect(ops.readImageFile('/', 'test.png')).rejects.toThrow()
+    expect(tauri.sshExec).toHaveBeenCalledTimes(2)
+  })
+
   it('읽기: 첫 줄은 version, 나머지가 내용(줄바꿈·CRLF 그대로) · 바이너리는 거부', async () => {
     const { ops } = setup(PROBE, { sshExec: async (_h, argv) => (argv[4] === 'bin' ? ok('1 3\n\uFFFD\uFFFD') : ok('123 9\nline1\r\n\nend')) })
     expect(await ops.readTextFile(ROOT, 'a.txt')).toEqual({ content: 'line1\r\n\nend', version: '123 9' })
@@ -260,7 +282,7 @@ describe('원격 파일 탭 작업', () => {
     await expect(ops.writeTextFile(ROOT, '/etc/passwd', 'x')).rejects.toThrow('상대 경로')
     await expect(ops.renamePath(ROOT, 'a', '../b')).rejects.toThrow('상대 경로')
     await expect(ops.removePath(ROOT, '')).rejects.toThrow('상대 경로')
-    await expect(ops.listDir('/home/dev', '')).rejects.toThrow('사용할 수 없는 폴더')
+    await expect(ops.listDir('/', '')).rejects.toThrow('사용할 수 없는 폴더')
     await expect(ops.createDir('/', 'x')).rejects.toThrow('사용할 수 없는 폴더')
     expect(tauri.sshExec).not.toHaveBeenCalled()
   })

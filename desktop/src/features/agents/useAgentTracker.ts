@@ -1,4 +1,5 @@
 // 모든 터미널의 출력을 한곳에서 받아 에이전트 현황(agentStore)을 갱신한다. 앱에 한 번만 마운트한다.
+import { issueLabel } from '@minmo/core'
 import { useEffect } from 'react'
 
 import { useBaseDeps } from '../../app/deps'
@@ -190,7 +191,7 @@ export function useAgentTracker() {
       if (event && next && next.agent !== 'other' && useUiStore.getState().agentNotify) {
         const target = useSetupStore.getState().targets[issueId]
         const repo = target && repoShortNameOf(useReposStore.getState(), target.owner, target.repo)
-        const where = isDefaultIssueId(issueId) ? '기본' : target ? `${repo} ${target.number === null ? '기타' : `#${target.number} ${target.title}`}` : issueId
+        const where = isDefaultIssueId(issueId) ? '기본' : target ? `${repo} ${issueLabel(target)}` : issueId
         void tauri.notify(`${AGENT_LABEL[next.agent]} — ${STATUS_LABEL[event]}`, where, { kind: 'local', issueId, paneId }).catch(() => undefined)
       }
     }

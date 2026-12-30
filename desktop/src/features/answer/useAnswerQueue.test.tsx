@@ -102,7 +102,27 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
-  useUiStore.setState({ viewMode: 'normal' })
+  useUiStore.setState({ viewMode: 'normal', answerAutoAdvance: true })
+})
+
+describe('자동 넘어가기', () => {
+  it('끄면 진입, 답변, 종료 시 이동하지 않고 세션 선택과 건너뛰기를 쓸 수 있다', async () => {
+    world()
+    useUiStore.getState().setAnswerAutoAdvance(false)
+    setAgents(busy(A1, T0 - 500), done(B1, T0 - 5000), done(C1, T0 - 1000))
+    const r = mount()
+    await tick(5000)
+    expect(selected()).toBe(ISSUE.A)
+    act(() => r.result.current.pick(rowOf(r.result.current.waiting, B1)))
+    await answer(B1)
+    await tick(5000)
+    expect(selected()).toBe(ISSUE.B)
+    setAgents(done(C1, T0 - 1000))
+    await tick(6000)
+    expect(selected()).toBe(ISSUE.B)
+    act(() => r.result.current.skip())
+    expect(selected()).toBe(ISSUE.C)
+  })
 })
 
 describe('진입(AC-04 · EC-21)', () => {
@@ -333,12 +353,16 @@ describe('열기·실패·취소(EC-16 · EC-22 · EC-24 · EC-26)', () => {
     expect(r.result.current.session).toMatchObject({ paneId: B1 })
   })
 
-  it.each(['다른 줄을 고름', '다른 이슈를 고름', '답변 모드를 끔', '좁은 화면에서 목록을 엶'])('EC-22 열기를 기다리는 동안 사용자가 %s — 이동은 쓸모없어진다(isStale)', async (action) => {
+  it.each(['다른 줄을 고름', '다른 이슈를 고름', '답변 모드를 끔', '자동 넘어가기를 끔', '좁은 화면에서 목록을 엶'])('EC-22 열기를 기다리는 동안 사용자가 %s — 이동은 쓸모없어진다(isStale)', async (action) => {
     let finish!: (r: OpenPaneResult) => void
     const r = await answeredToUnopened(() => new Promise((res) => (finish = res)))
     expect(openMock).toHaveBeenCalledTimes(1)
     const o = openMock.mock.calls[0][0]
     expect(o.isStale()).toBe(false)
+    if (action === '자동 넘어가기를 끔') {
+      expect(o.background).toBe(true)
+      act(() => useUiStore.getState().setAnswerAutoAdvance(false))
+    }
     if (action === '다른 줄을 고름') act(() => r.result.current.pick(rowOf(r.result.current.waiting, C1)))
     if (action === '다른 이슈를 고름') act(() => useUiStore.getState().selectIssue(ISSUE.D))
     if (action === '답변 모드를 끔') r.rerender({ enabled: false, narrowListOpen: false })

@@ -87,6 +87,13 @@ export async function withDraftGuard<T>(scope: string, remove: () => Promise<T>)
   })
 }
 
+export function withDraftGuards<T>(scopes: string[], apply: () => Promise<T>): Promise<T> {
+  if (typeof navigator === 'undefined' || !navigator.locks) return apply()
+  const ids = [...new Set(scopes)].sort()
+  const next = (i: number): Promise<T> => i === ids.length ? apply() : withDraftGuard(ids[i], () => next(i + 1))
+  return next(0)
+}
+
 export const fileDrafts = {
   subscribe(listener: () => void) {
     listeners.add(listener)
@@ -115,6 +122,8 @@ export const fileDrafts = {
   },
   /** 이름을 바꾸거나 지운 경로(하위 포함)의 편집 상태를 옮기거나 버린다 */
   move(scope: string, from: string, to: string | null) {
+    const open = openFiles.get(scope)
+    if (open === from || open?.startsWith(`${from}/`)) fileDrafts.setOpenFile(scope, to === null ? null : to + open.slice(from.length))
     for (const [k, d] of [...drafts]) {
       const prefix = `${scope}\n`
       if (!k.startsWith(prefix)) continue

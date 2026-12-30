@@ -1,5 +1,5 @@
 // 새 창 보기(#105) — 트리 행의 "새 창으로 열기", 사용자 정의 그룹, 범위 창의 트리
-import { renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -81,8 +81,12 @@ describe('사용자 정의 그룹', () => {
   it('그룹을 만들면 트리 맨 위에 그룹 노드가 생기고, 여러 조직의 저장소를 보인다', async () => {
     const { user, windowOpen } = setup()
     await user.click(await screen.findByRole('button', { name: '그룹 만들기' }))
-    const dialog = await screen.findByRole('dialog')
+    let dialog = await screen.findByRole('dialog')
     await user.type(within(dialog).getByLabelText('그룹 이름'), '  백엔드 ')
+    await user.click(within(dialog).getByRole('button', { name: '저장' }))
+    expect(Object.values(useReposStore.getState().groups)).toEqual([{ name: '백엔드', repos: [] }])
+    await user.click(await screen.findByRole('button', { name: '백엔드 그룹 편집' }))
+    dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Acme 저장소 펼치기' }))
     await user.click(await within(dialog).findByLabelText('api'))
     await user.click(within(dialog).getByRole('button', { name: 'Beta 저장소 펼치기' }))
@@ -92,7 +96,7 @@ describe('사용자 정의 그룹', () => {
     const [id] = Object.keys(useReposStore.getState().groups)
     expect(useReposStore.getState().groups[id]).toEqual({ name: '백엔드', repos: ['Acme/api', 'Beta/tools'] })
     const node = await screen.findByTestId(`group-node-${id}`)
-    await user.click(node)
+    if (node.getAttribute('aria-expanded') !== 'true') await user.click(node)
     // 그룹 아래와 Acme 조직 아래에 같은 저장소가 둘 다 보인다
     expect(screen.getAllByTestId('repo-node-Acme/api')).toHaveLength(2)
     expect(screen.getByTestId('repo-node-Beta/tools')).toBeInTheDocument()
@@ -105,6 +109,17 @@ describe('사용자 정의 그룹', () => {
     const { user } = setup()
     await user.click(await screen.findByRole('button', { name: '그룹 만들기' }))
     expect(within(await screen.findByRole('dialog')).getByRole('button', { name: '저장' })).toBeDisabled()
+  })
+
+  it('이름을 편집하는 동안 다른 창에서 추가하거나 옮긴 저장소의 순서를 그대로 둔다', async () => {
+    useReposStore.setState({ groups: { g1: { name: 'old', repos: [] } } })
+    const { user } = setup()
+    await user.click(await screen.findByRole('button', { name: 'old 그룹 편집' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.type(dialog.getByLabelText('그룹 이름'), '2')
+    act(() => useReposStore.setState({ groups: { g1: { name: 'old', repos: ['Acme/web', 'Acme/api'] } } }))
+    await user.click(dialog.getByRole('button', { name: '저장' }))
+    expect(useReposStore.getState().groups.g1).toEqual({ name: 'old2', repos: ['Acme/web', 'Acme/api'] })
   })
 
   it('편집에서 이름을 바꾸고, 두 번 눌러 지운다', async () => {

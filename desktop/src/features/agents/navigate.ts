@@ -36,6 +36,7 @@ export interface OpenPaneOptions {
   /** Why: 갈 패널(null 이면 그 이슈의 터미널 탭까지) */
   paneId: string | null
   keyboard: boolean
+  background?: boolean
   /** Why: 시간 제한(그 시각, Date.now() 기준 ms) */
   deadline: number
   isStale(): boolean
@@ -60,7 +61,9 @@ export async function openPaneTarget(o: OpenPaneOptions): Promise<OpenPaneResult
     const host = hostOf(alias, probe?.tmux ?? false)
     const issueId = host.issueId(o.target.owner, o.target.repo, o.target.key)
     // Why: open 은 준비 스크립트가 끝날 때까지 돌 수 있다 — 기다리지 않고 phase 가 ready 가 되는 때를 본다
-    void o.actionsFor(host).open(o.target).catch(() => undefined)
+    // Why: 자동 이동 도중 사용자가 취소할 수 있으므로 준비가 끝난 뒤에만 선택한다.
+    const actions = o.actionsFor(host)
+    void (o.background ? actions.open(o.target, { select: false }) : actions.open(o.target)).catch(() => undefined)
     // Why: open 이 옛 error 를 opening 으로 바꾼 뒤에 읽어야 실패로 잘못 보지 않는다
     const phase = await new Promise<'ready' | 'error' | null>((resolve) => {
       const check = () => {
@@ -75,6 +78,7 @@ export async function openPaneTarget(o: OpenPaneOptions): Promise<OpenPaneResult
     if (after) return after
     if (phase !== 'ready') return 'failed'
     if (o.paneId === null) {
+      if (o.background) useUiStore.getState().selectIssue(issueId)
       useUiStore.getState().setTab('terminal')
       return 'ok'
     }

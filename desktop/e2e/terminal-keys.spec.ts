@@ -157,6 +157,25 @@ test('Ctrl+Backspace 는 단어 지우기(^W), Shift+Enter 는 줄바꿈(ESC+\\r
   await expect.poll(() => sent(page)).toEqual(['\x17', '\x1b\r', '\x7f', '\r'])
 })
 
+test('한글 입력 중 화살표로 커서를 옮긴 후에도 마지막 글자가 반복되지 않는다', async ({ page }) => {
+  const input = page.getByTestId('terminal-pane').getByLabel('터미널 입력')
+  await input.focus()
+  const client = await page.context().newCDPSession(page)
+  async function compose(stages: string[]) {
+    for (const text of stages) await client.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await client.send('Input.insertText', { text: stages.at(-1)! })
+  }
+  await compose(['ㅇ', '아', '안'])
+  await compose(['ㄴ', '녀', '녕'])
+  await expect.poll(async () => (await sent(page)).join('')).toBe('안녕')
+  await page.keyboard.press('ArrowLeft')
+  await compose(['ㅎ', '하'])
+  await compose(['ㅅ', '세'])
+  await compose(['ㅇ', '요'])
+  await expect.poll(async () => (await sent(page)).join('')).toBe('안녕\x1b[D하세요')
+  await client.detach()
+})
+
 test('한글 조합이 끝나자마자 Shift+Enter 를 눌러도 마지막 글자가 줄바꿈보다 먼저 간다', async ({ page }) => {
   await page.getByLabel('터미널 입력').focus()
   // 조합 종료 직후(xterm 이 그 글자를 보내기 전)에 키가 들어오는 상황을 만든다

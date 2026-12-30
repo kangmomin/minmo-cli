@@ -1,8 +1,9 @@
-import { PlusIcon } from 'lucide-react'
+import { ChevronsRightIcon, PlusIcon } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import type { Ref } from 'react'
 
 import { Button } from '../../components/ui/button'
+import { useUiStore } from '../../store/ui'
 import { StatusDot } from '../agents/AgentBadge'
 import { STATUS_LABEL } from '../agents/agentStore'
 import { rowKey } from '../agents/overview'
@@ -16,6 +17,31 @@ export interface AnswerSessionListProps {
   queue: Pick<AnswerQueue, 'waiting' | 'working' | 'blockedRows' | 'current' | 'pick'>
   onNewSession(): void
   newSessionRef?: Ref<HTMLButtonElement>
+}
+
+function AutoAdvanceSwitch() {
+  const auto = useUiStore((s) => s.answerAutoAdvance)
+  return (
+    <div className="shrink-0 border-b p-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        className="w-full justify-start gap-2 text-sm"
+        role="switch"
+        aria-checked={auto}
+        aria-label="자동 넘어가기"
+        title={auto ? '자동 넘어가기 끄기' : '자동 넘어가기 켜기'}
+        onClick={() => useUiStore.getState().setAnswerAutoAdvance(!auto)}
+      >
+        <ChevronsRightIcon className="size-4 text-muted-foreground" />
+        자동 넘어가기
+        <span className={`ml-auto min-w-10 rounded-full px-2 py-0.5 text-xs font-semibold ${auto ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'}`}>
+          {auto ? 'ON' : 'OFF'}
+        </span>
+      </Button>
+    </div>
+  )
 }
 
 export function AnswerSessionList({ queue, onNewSession, newSessionRef }: AnswerSessionListProps) {
@@ -35,24 +61,23 @@ export function AnswerSessionList({ queue, onNewSession, newSessionRef }: Answer
   const shown = holdGroups(queue, frozen)
   const blocked = new Set(blockedRows.map(rowKey))
   const groups = [
-    { key: 'waiting', title: `기다리는 세션 ${waiting.length}`, rows: shown.waiting },
-    { key: 'working', title: `작업 중 ${working.length}`, rows: shown.working },
-    ...(blockedRows.length + shown.blockedRows.length > 0 ? [{ key: 'blocked', title: `열 수 없음 ${blockedRows.length}`, rows: shown.blockedRows }] : []),
+    { key: 'waiting', title: `기다리는 세션 ${shown.waiting.length}`, rows: shown.waiting },
+    { key: 'working', title: `작업 중 ${shown.working.length}`, rows: shown.working },
+    ...(blockedRows.length + shown.blockedRows.length > 0 ? [{ key: 'blocked', title: `열 수 없음 ${shown.blockedRows.length}`, rows: shown.blockedRows }] : []),
   ]
 
   return (
-    <nav
-      aria-label="세션 목록"
-      data-testid="answer-list"
-      className="flex min-h-0 flex-1 flex-col"
-      onPointerEnter={() => hold('pointer', true)}
-      onPointerLeave={() => hold('pointer', false)}
-      onFocus={() => hold('focus', true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) hold('focus', false)
-      }}
-    >
-      <div className="min-h-0 flex-1 overflow-y-auto py-2 pl-2 pr-3">
+    <nav aria-label="세션 목록" data-testid="answer-list" className="flex min-h-0 flex-1 flex-col">
+      <AutoAdvanceSwitch />
+      <div
+        className="min-h-0 flex-1 overflow-y-auto py-2 pl-2 pr-3"
+        onPointerEnter={() => hold('pointer', true)}
+        onPointerLeave={() => hold('pointer', false)}
+        onFocus={() => hold('focus', true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) hold('focus', false)
+        }}
+      >
         {waiting.length + working.length + blockedRows.length === 0 ? (
           <p className="p-2 text-sm text-muted-foreground">에이전트 세션이 없습니다. [새 세션]으로 시작하세요.</p>
         ) : (
