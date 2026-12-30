@@ -20,9 +20,9 @@ function LinkButton({ file, children }: { file: PreviewFile; children: ReactNode
   )
 }
 
-export function PreviewLink({ href, children }: { href?: string; children: ReactNode }) {
+export function PreviewLink({ href, children, sourceFile }: { href?: string; children: ReactNode; sourceFile?: string }) {
   const location = useContext(PreviewLocationContext)
-  const file = location && href && previewFile(location.root, href, true)
+  const file = location && href && previewFile(location.root, href, true, sourceFile)
   return file ? <LinkButton file={file}>{children}</LinkButton> : <span>{children}</span>
 }
 

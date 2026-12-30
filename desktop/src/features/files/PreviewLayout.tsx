@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { FileTextIcon, ImageIcon, RefreshCwIcon, XIcon } from 'lucide-react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Component, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { useDeps } from '../../app/deps'
@@ -10,10 +10,13 @@ import { cn } from '../../lib/utils'
 import { useUiStore } from '../../store/ui'
 import { useNarrow } from '../terminal/TerminalKeyBar'
 import { nameOf } from './fileDrafts'
-import { imageType, MovePreviewContext, OpenPreviewContext, PreviewLocationContext } from './filePreview'
+import { imageType, MovePreviewContext, OpenPreviewContext, previewFormat, PreviewLocationContext } from './filePreview'
 import type { OpenPreview, PreviewFile, PreviewLocation } from './filePreview'
 
 type Tabs = { files: PreviewFile[]; active: string; selectedAt: number; focusToken: number }
+
+const MarkdownBody = lazy(() => import('./MarkdownBody').then((m) => ({ default: m.MarkdownBody })))
+const DataPreview = lazy(() => import('./DataPreview'))
 
 const keyOf = ({ scope, root }: PreviewLocation) => JSON.stringify([scope, root])
 
@@ -221,17 +224,28 @@ function PreviewTabs({
         })}
       </div>
       <div id={`${uid}-panel`} role="tabpanel" aria-labelledby={`${uid}-${index}`} className="flex min-h-0 flex-1 flex-col">
-        <FileContent key={file.rel} location={location} file={file} />
+        <FileContent key={file.rel} location={location} file={file} select={select} />
       </div>
     </>
   )
 }
 
-function FileContent({ location, file }: { location: PreviewLocation; file: PreviewFile }) {
+// Why: 긴 체크리스트 등은 원문보다 훨씬 많은 메모리와 DOM 노드를 사용한다.
+function largeMarkdown(text: string) {
+  if (text.length > 256 * 1024) return true
+  let lines = 1
+  for (const c of text) {
+    if (c === '\n' && ++lines > 4000) return true
+  }
+  return false
+}
+
+function FileContent({ location, file, select }: { location: PreviewLocation; file: PreviewFile; select(file: PreviewFile): void }) {
   const { tauri } = useDeps()
   const { root, scope } = location
   const { rel, line } = file
   const mime = imageType(rel)
+  const format = previewFormat(rel)
   const [failedAt, setFailedAt] = useState<number | null>(null)
   const [zoom, setZoom] = useState(false)
   const mark = useRef<HTMLElement>(null)
@@ -243,9 +257,11 @@ function FileContent({ location, file }: { location: PreviewLocation; file: Prev
     gcTime: 0,
   })
   const failed = !result.isError && failedAt === result.dataUpdatedAt
+  const large = useMemo(() => format === 'markdown' && largeMarkdown(result.data ?? ''), [format, result.data])
+  const raw = !format || (file.raw ?? (!!line || large))
   useEffect(() => {
     mark.current?.scrollIntoView?.({ block: 'center' })
-  }, [line, result.data])
+  }, [line, result.data, raw])
   return (
     <>
       <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1">
@@ -253,6 +269,11 @@ function FileContent({ location, file }: { location: PreviewLocation; file: Prev
           {rel}
           {line ? `:${line}` : ''}
         </span>
+        {format && result.isSuccess && (
+          <Button size="sm" variant="ghost" onClick={() => select({ ...file, raw: !raw })}>
+            {raw ? '서식 보기' : '원문 보기'}
+          </Button>
+        )}
         {mime && (
           <Button size="sm" variant="ghost" onClick={() => setZoom(!zoom)}>
             {zoom ? '맞춤' : '원본 크기'}
@@ -269,6 +290,7 @@ function FileContent({ location, file }: { location: PreviewLocation; file: Prev
         </Button>
       </div>
       <div
+        key={raw ? 'source' : 'formatted'}
         tabIndex={0}
         role="group"
         aria-label="파일 내용"
@@ -289,14 +311,57 @@ function FileContent({ location, file }: { location: PreviewLocation; file: Prev
             onError={() => setFailedAt(result.dataUpdatedAt)}
             className={cn('mx-auto', zoom ? 'max-w-none' : 'max-h-full max-w-full object-contain')}
           />
+        ) : !raw && format ? (
+          <PreviewBoundary key={result.dataUpdatedAt} text={result.data}>
+            <Suspense
+              fallback={
+                <p role="status" className="text-sm">
+                  서식 불러오는 중…
+                </p>
+              }
+            >
+              {format === 'markdown' ? (
+                <MarkdownBody body={result.data} sourceFile={rel} />
+              ) : (
+                <DataPreview format={format} text={result.data} />
+              )}
+            </Suspense>
+          </PreviewBoundary>
         ) : (
-          <pre className="w-max min-w-full font-mono text-sm select-text">
-            <code>{line ? highlight(result.data, line, mark) : result.data}</code>
-          </pre>
+          <>
+            {large && !line && file.raw === undefined && (
+              <p role="status" className="mb-2 text-sm text-muted-foreground">
+                큰 문서라 원문을 먼저 표시합니다. 서식 보기에는 시간이 걸릴 수 있습니다.
+              </p>
+            )}
+            <pre className="w-max min-w-full font-mono text-sm select-text">
+              <code>{line ? highlight(result.data, line, mark) : result.data}</code>
+            </pre>
+          </>
         )}
       </div>
     </>
   )
+}
+
+class PreviewBoundary extends Component<{ text: string; children: ReactNode }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children
+    return (
+      <>
+        <p role="alert" className="mb-2 text-sm text-muted-foreground">
+          서식을 불러올 수 없어 원문을 표시합니다.
+        </p>
+        <pre className="font-mono text-sm select-text">{this.props.text}</pre>
+      </>
+    )
+  }
 }
 
 function highlight(text: string, line: number, mark: React.RefObject<HTMLElement | null>) {

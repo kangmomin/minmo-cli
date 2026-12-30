@@ -188,7 +188,7 @@ test('편집기 로드에 실패해도 일반 텍스트로 편집하고 단축�
 
 test('이슈를 보기 전에는 마크다운을 내려받지 않고, 연결이 끊기면 받은 원문을 안전하게 보여 준다', async ({ page }) => {
   let requests = 0
-  await page.route('**/features/issue/IssueMarkdown.tsx*', (route) => {
+  await page.route('**/features/files/MarkdownBody.tsx*', (route) => {
     requests++
     return requests === 1 ? route.abort('failed') : route.continue()
   })

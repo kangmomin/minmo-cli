@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 
-export type PreviewFile = { rel: string; line?: number }
+export type PreviewFile = { rel: string; line?: number; raw?: boolean }
 export type PreviewLocation = { scope: string; root: string }
 export type OpenPreview = (location: PreviewLocation, file: PreviewFile) => void
 export const OpenPreviewContext = createContext<OpenPreview | null>(null)
@@ -27,7 +27,15 @@ export function imageType(rel: string): string | null {
   return subtype && rel.includes('.') ? 'image/' + subtype : null
 }
 
-export function previewFile(root: string, raw: string, explicit = false): PreviewFile | null {
+export function previewFormat(rel: string) {
+  if (/\.(?:md|markdown|mdx)$/i.test(rel)) return 'markdown'
+  if (/\.json$/i.test(rel)) return 'json'
+  if (/\.csv$/i.test(rel)) return 'csv'
+  if (/\.tsv$/i.test(rel)) return 'tsv'
+  return null
+}
+
+export function previewFile(root: string, raw: string, explicit = false, sourceFile?: string): PreviewFile | null {
   let path = raw.trim()
   const driveRoot = /^[a-z]:[\\/]/i
   const windows = driveRoot.test(root)
@@ -50,14 +58,24 @@ export function previewFile(root: string, raw: string, explicit = false): Previe
   if (!windows && path.includes('\\')) return null
   path = path.replace(/\\/g, '/')
   if (path.startsWith('//') || /[\p{Cc}?#]/u.test(path)) return null
-  if (path.startsWith('/') || driveRoot.test(path)) {
+  const absolute = path.startsWith('/') || driveRoot.test(path)
+  if (absolute) {
     const prefix = root.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
     if (!(windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix))) return null
     path = path.slice(prefix.length)
   } else if (uri) return null
 
-  const parts = path.split('/').filter((part) => part !== '.')
-  if (parts.some((p) => !p || p === '..' || p.includes(':') || p.toLowerCase() === '.git' || (windows && /[. ]$/.test(p)))) return null
+  const relativeLink = sourceFile && !absolute
+  const parts = relativeLink ? sourceFile.split('/').slice(0, -1) : []
+  for (const part of path.split('/')) {
+    if (part === '.') continue
+    if (part === '..') {
+      if (!relativeLink || !parts.pop()) return null
+      continue
+    }
+    if (!part || part.includes(':') || part.toLowerCase() === '.git' || (windows && /[. ]$/.test(part))) return null
+    parts.push(part)
+  }
   const rel = parts.join('/')
   if (!rel || (!explicit && !uri && !/(?:\.[a-z0-9_+-]{1,16}|(?:^|\/)(?:Makefile|Dockerfile|LICENSE|README))$/i.test(rel))) return null
   const line = suffix && Number(suffix[1] ?? suffix[2])
