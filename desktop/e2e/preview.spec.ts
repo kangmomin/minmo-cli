@@ -87,6 +87,36 @@ test('이슈 본문에서 문서와 이미지를 열고 파일 트리에서 이�
   await expect(side(page).getByRole('tab')).toHaveCount(4)
 })
 
+test('파일 탭에서 문서와 표를 읽고 원문을 전환해도 편집기는 유지된다', async ({ page }) => {
+  await page.evaluate(() => {
+    const root = JSON.parse(localStorage.getItem('minmo-ui')!).state.worktreePathMap['my-org/widgets#42'].path
+    window.__MINMO_MOCK__!.seedFolder(root, {
+      'guide.md': '# 안내서\n\n[표 열기](table.csv) [데이터](data.json)',
+      'table.csv': '항목,값\n테스트,"1,000"',
+      'data.json': '{"count":1000}',
+    })
+  })
+  await page.getByRole('tab', { name: '파일', exact: true }).click()
+  await page.getByTestId('file-row-guide.md').click()
+  const editor = page.getByTestId('files-tab').locator('.cm-editor')
+  await expect(editor).toContainText('# 안내서')
+  await page.getByRole('button', { name: '사이드 탭에서 미리보기' }).click()
+  const preview = side(page)
+  await expect(preview.getByRole('heading', { name: '안내서' })).toBeVisible()
+  await preview.getByRole('button', { name: '표 열기' }).click()
+  await expect(preview.getByRole('cell', { name: '1,000' })).toBeVisible()
+  await preview.getByRole('button', { name: '원문 보기' }).click()
+  await expect(preview.locator('code')).toContainText('테스트,"1,000"')
+  await preview.getByRole('tab', { name: 'guide.md' }).click()
+  await preview.getByRole('button', { name: '데이터' }).click()
+  await expect(preview.locator('code')).toHaveText('{\n  "count": 1000\n}', { useInnerText: true })
+  await preview.getByRole('tab', { name: 'table.csv' }).click()
+  await expect(preview.locator('code')).toContainText('테스트,"1,000"')
+  await preview.getByRole('button', { name: '서식 보기' }).click()
+  await expect(preview.getByRole('table')).toBeVisible()
+  await expect(editor).toContainText('# 안내서')
+})
+
 test('깨진 이미지는 새로고침으로 복구하고 파일 이름 변경과 삭제를 미리보기에 반영한다', async ({ page }) => {
   await page.getByRole('tab', { name: '파일', exact: true }).click()
   await page.getByTestId('file-row-복원.png').click()

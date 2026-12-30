@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { findFiles, imageType, previewFile } from './filePreview'
+import { findFiles, imageType, previewFile, previewFormat } from './filePreview'
 
 describe('파일 미리보기', () => {
+  it('마지막 확장자만 대소문자 구분 없이 인식한다', () => {
+    for (const ext of ['md', 'MARKDOWN', 'Mdx']) expect(previewFormat('docs/note.' + ext)).toBe('markdown')
+    for (const ext of ['json', 'csv', 'tsv']) expect(previewFormat('data.' + ext.toUpperCase())).toBe(ext)
+    for (const file of ['md', 'a.md.txt', 'a.csv/b', 'a.html']) expect(previewFormat(file)).toBeNull()
+  })
+
+  it('문서 기준 상대 링크는 작업 폴더 안에서만 상위 폴더로 이동한다', () => {
+    const link = (raw: string) => previewFile('C:/repo', raw, true, 'docs/intro.md')
+    expect(link('../src/a%20b.ts#L3')).toEqual({ rel: 'src/a b.ts', line: 3 })
+    expect(link('./images/photo.png')).toEqual({ rel: 'docs/images/photo.png' })
+    expect(link('file:///C:/repo/guide.md')).toEqual({ rel: 'guide.md' })
+    for (const href of ['../../x.md', '../%2e%2e/secret', '../.git/config', 'C:/repo/../x', 'file:///C:/other/x', '//host/a']) {
+      expect(link(href), href).toBeNull()
+    }
+    expect(previewFile('C:/repo', 'docs/../x.md', true)).toBeNull()
+  })
+
   it('작업 영역 안의 절대 경로·상대 경로·파일 URL과 줄 위치를 해석한다', () => {
     expect(previewFile('C:\\Src', 'c:\\src\\a\\b.ts:20:4')).toEqual({ rel: 'a/b.ts', line: 20 })
     expect(previewFile('C:/work', 'file:///C:/work/image%201.png')).toEqual({ rel: 'image 1.png' })
