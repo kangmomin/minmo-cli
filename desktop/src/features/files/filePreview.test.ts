@@ -68,6 +68,36 @@ describe('파일 미리보기', () => {
     }
   })
 
+  it('한글과 공백이 포함된 Windows 경로의 제목부터 닫는 괄호까지 클릭할 수 있다', () => {
+    const root = 'C:\\내 문서\\받은 파일\\project'
+    const link = '[한 장씩 읽기 — 추천](<c:/내 문서/받은 파일/project/가이드 (최종).html>)'
+    const prefix = '### 📖 '
+    expect(findFiles(prefix + link, root)).toEqual([{ start: prefix.length, text: link, file: { rel: '가이드 (최종).html' } }])
+    const spec = '[SPEC.md](<C:/내 문서/받은 파일/project/spec.md#L2>)'
+    const plan = '[계획](<계획)서.md>)'
+    expect(findFiles('| ' + spec + ' | ' + plan + ' |', root)).toEqual([
+      { start: 2, text: spec, file: { rel: 'spec.md', line: 2 } },
+      { start: spec.length + 5, text: plan, file: { rel: '계획)서.md' } },
+    ])
+    expect(findFiles('<C:\\내 문서\\받은 파일\\project\\안내.htm>', root)[0].file).toEqual({ rel: '안내.htm' })
+    expect(previewFile(root, '<file:///C:/내%20문서/받은%20파일/project/spec.md>', true)).toEqual({ rel: 'spec.md' })
+    expect(previewFile(root, '/C:/내 문서/받은 파일/project/spec.md', true)).toEqual({ rel: 'spec.md' })
+    const titled = '[명세](<문서 파일.md> "두 번째 (안)")'
+    expect(findFiles(titled, root)).toEqual([{ start: 0, text: titled, file: { rel: '문서 파일.md' } }])
+    const plain = 'c:/내 문서/받은 파일/project/spec.html'
+    for (const text of ['file:///' + plain, 'file://localhost/' + plain]) {
+      expect(findFiles(text, root)).toEqual([{ start: 0, text, file: { rel: 'spec.html' } }])
+    }
+    expect(findFiles('열기 ' + plain + '.', root)).toEqual([{ start: 3, text: plain, file: { rel: 'spec.html' } }])
+    expect(findFiles(root + '\\docs\\spec.md:3', root)[0].file).toEqual({ rel: 'docs/spec.md', line: 3 })
+  })
+
+  it('링크 제목이나 공백 뒤의 일부 경로를 잘못된 목적지 대신 열지 않는다', () => {
+    for (const value of ['C:/다른 폴더/a.md', '../기록 파일.md', 'https://example.org/a.md', 'file://remote/share/a.md', '.git/config']) {
+      expect(findFiles('[SPEC.md](<' + value + '>)', 'C:/repo')).toEqual([])
+    }
+  })
+
   it('괄호와 공백이 있는 마크다운 경로의 끝을 찾는다', () => {
     const line = '[코드](src/app/(tabs)/page.tsx:3) ![그림](images/화면 (1).png) [문서](README.md:12)'
     const hits = findFiles(line, '/work')

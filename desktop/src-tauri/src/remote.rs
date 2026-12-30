@@ -2120,6 +2120,7 @@ mod tests {
             "appClose",
             "appUpdateInstall",
             "openDir",
+            "openHtmlFile",
             "openUrl",
             "pickFolder",
             "sshHostSave",

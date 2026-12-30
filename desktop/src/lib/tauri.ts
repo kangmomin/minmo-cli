@@ -287,6 +287,7 @@ export interface TauriApi extends WorktreeHost, GhHost {
   removeFileIn(root: string, rel: string): Promise<void>
   /** 폴더를 OS 파일 탐색기로 연다(없으면 생성) */
   openDir(path: string): Promise<void>
+  openHtmlFile(root: string, rel: string): Promise<void>
 
   /** 파일 탭 — root(worktree) 아래의 상대 경로('/' 구분)만 다룬다. 실패 사유는 file_too_large 같은 코드로 시작한다 */
   listDir(root: string, rel: string): Promise<DirEntry[]>
@@ -395,6 +396,7 @@ export const TAURI_COMMANDS = {
   copyFileInto: 'copy_file_into',
   removeFileIn: 'remove_file_in',
   openDir: 'open_dir',
+  openHtmlFile: 'open_html_file',
   listDir: 'fs_list_dir',
   readImageFile: 'fs_read_image',
   readTextFile: 'fs_read_text',
@@ -534,6 +536,7 @@ export function createTauriApi(): TauriApi {
     copyFileInto: (srcRoot, rel, dstRoot) => call(C.copyFileInto, { srcRoot, rel, dstRoot }),
     removeFileIn: (root, rel) => call(C.removeFileIn, { root, rel }),
     openDir: (path) => call(C.openDir, { path }),
+    openHtmlFile: (root, rel) => call(C.openHtmlFile, { root, rel }),
     listDir: (root, rel) => call(C.listDir, { root, rel }),
     readImageFile: (root, rel) => call(C.readImageFile, { root, rel }),
     readTextFile: (root, rel) => call(C.readTextFile, { root, rel }),

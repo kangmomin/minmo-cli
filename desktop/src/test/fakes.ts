@@ -103,6 +103,7 @@ export function createFakeTauri(overrides: Partial<TauriApi> = {}) {
     copyFileInto: async () => {},
     removeFileIn: async () => {},
     openDir: async () => {},
+    openHtmlFile: async () => {},
     listDir: async () => [],
     readTextFile: async () => ({ content: '', version: 'v0' }),
     writeTextFile: async () => 'v1',

@@ -1,9 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
-import { FileTextIcon, ImageIcon, RefreshCwIcon, XIcon } from 'lucide-react'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { ExternalLinkIcon, FileTextIcon, ImageIcon, RefreshCwIcon, XIcon } from 'lucide-react'
 import { Component, lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { useDeps } from '../../app/deps'
+import { useHost } from '../../app/host'
 import { SplitHandle } from '../../components/SplitHandle'
 import { Button } from '../../components/ui/button'
 import { cn } from '../../lib/utils'
@@ -250,6 +251,8 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
   const { rel, line } = file
   const mime = imageType(rel)
   const format = previewFormat(rel)
+  const local = useHost().alias === null && tauri.runtime !== 'remote'
+  const browser = useMutation({ mutationFn: () => tauri.openHtmlFile(root, rel), retry: false })
   const [failedAt, setFailedAt] = useState<number | null>(null)
   const [zoom, setZoom] = useState(false)
   const mark = useRef<HTMLElement>(null)
@@ -275,11 +278,24 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
   }, [line, result.data, raw])
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2 border-b px-2 py-1">
+      <div className="@container flex min-w-0 flex-wrap items-center gap-2 border-b px-2 py-1">
         <span className="flex-1 truncate font-mono text-xs text-muted-foreground select-all" title={rel}>
           {rel}
           {line ? `:${line}` : ''}
         </span>
+        {format === 'html' && local && result.isSuccess && (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="브라우저에서 열기"
+            title="브라우저에서 열기 · 원본 파일의 스크립트가 실행될 수 있습니다"
+            disabled={browser.isPending}
+            onClick={() => browser.mutate()}
+          >
+            <ExternalLinkIcon />
+            <span className="hidden @xs:inline">브라우저에서 열기</span>
+          </Button>
+        )}
         {format && format !== 'pdf' && result.isSuccess && (
           <Button size="sm" variant="ghost" onClick={() => select({ ...file, raw: !raw })}>
             {raw ? '서식 보기' : '원문 보기'}
@@ -300,6 +316,11 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
           <RefreshCwIcon />
         </Button>
       </div>
+      {browser.isError && (
+        <p role="alert" className="px-3 py-1 text-sm break-words text-destructive">
+          브라우저에서 열 수 없습니다. {String(browser.error)}
+        </p>
+      )}
       <div
         key={raw ? 'source' : 'formatted'}
         tabIndex={0}
