@@ -29,11 +29,13 @@ export function imageType(rel: string): string | null {
 
 export function previewFile(root: string, raw: string, explicit = false): PreviewFile | null {
   let path = raw.trim()
-  const windows = /^[A-Za-z]:[\\/]/.test(root)
+  const driveRoot = /^[a-z]:[\\/]/i
+  const windows = driveRoot.test(root)
   const uri = /^file:/i.test(path)
   if (uri) {
-    if (!/^file:\/\/(?:localhost)?\//i.test(path)) return null
-    path = path.replace(/^file:\/\/(?:localhost)?/i, '')
+    const authority = /^file:\/\/(?:localhost)?(?=\/)/i.exec(path)
+    if (!authority) return null
+    path = path.slice(authority[0].length)
     if (windows) path = path.replace(/^\/(?=[a-z]:\/)/i, '')
   }
   const suffix = /(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+)?)$/i.exec(path)
@@ -48,7 +50,7 @@ export function previewFile(root: string, raw: string, explicit = false): Previe
   if (!windows && path.includes('\\')) return null
   path = path.replace(/\\/g, '/')
   if (path.startsWith('//') || /[\p{Cc}?#]/u.test(path)) return null
-  if (path.startsWith('/') || /^[a-z]:\//i.test(path)) {
+  if (path.startsWith('/') || driveRoot.test(path)) {
     const prefix = root.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
     if (!(windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix))) return null
     path = path.slice(prefix.length)

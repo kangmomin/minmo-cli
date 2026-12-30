@@ -5,6 +5,7 @@ describe('파일 미리보기', () => {
   it('작업 영역 안의 절대 경로·상대 경로·파일 URL과 줄 위치를 해석한다', () => {
     expect(previewFile('C:\\Src', 'c:\\src\\a\\b.ts:20:4')).toEqual({ rel: 'a/b.ts', line: 20 })
     expect(previewFile('C:/work', 'file:///C:/work/image%201.png')).toEqual({ rel: 'image 1.png' })
+    expect(previewFile('C:\\work', 'file://LOCALHOST/c:/work/한글.png')).toEqual({ rel: '한글.png' })
     expect(previewFile('/work', 'file://localhost/work/한글.txt#L10-L18')).toEqual({ rel: '한글.txt', line: 10 })
     expect(previewFile('/work', './a/b.md#L3')).toEqual({ rel: 'a/b.md', line: 3 })
     expect(previewFile('/work', 'README.md')).toEqual({ rel: 'README.md' })
@@ -22,6 +23,8 @@ describe('파일 미리보기', () => {
       'file:///etc/passwd',
       'https://example.com/a.png',
       'file://remote/work/a.png',
+      'file://localhost.example/work/a.png',
+      'file://localhost:8080/work/a.png',
       'a/b/../.git/info',
       '.git/config',
       '//host/f',
