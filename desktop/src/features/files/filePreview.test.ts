@@ -1,7 +1,53 @@
 import { describe, expect, it } from 'vitest'
-import { findFiles, imageType, previewFile, previewFormat } from './filePreview'
+import { findFiles, imageType, localLinkFile, previewFile, previewFormat } from './filePreview'
 
 describe('파일 미리보기', () => {
+  it.each(['C:/work $ cat README.md', 'C:/work ❯ cat README.md', 'git -C C:/work diff -- README.md'])(
+    '프롬프트나 명령 뒤의 파일은 앞 경로에 합치지 않는다 (%s)',
+    (text) => {
+      expect(findFiles(text, 'C:/work', []).map((m) => m.file)).toEqual([{ rel: 'README.md' }])
+    },
+  )
+
+  it('공백이 있는 절대 경로의 끝을 상대 파일명으로 잘라 열지 않는다', () => {
+    for (const path of ['D:/기타 폴더/a.md', 'D:/기타 폴더/서류 1.md', 'C:/Users/test/메신저로 받은 파일/sample_app/spec.html']) {
+      for (const roots of [[], ['D:/기타 폴더']]) {
+        const hits = findFiles('열기 ' + path + ' b.md', 'C:/work', roots)
+        expect(hits.map((m) => m.text)).toEqual([path, 'b.md'])
+        expect(hits[0].file.externalPath).toBe(path)
+      }
+    }
+    expect(findFiles('D:/기타 폴더/.git/a.md', 'C:/work', [])).toEqual([])
+    expect(findFiles('D:/기타 서류.md:2', 'C:/work', [])[0].file).toEqual({ rel: '기타 서류.md', line: 2, externalPath: 'D:/기타 서류.md' })
+  })
+
+  it('로컬 절대 경로만 확인 대상으로 분리하며 작업 폴더의 기존 규칙을 유지한다', () => {
+    const root = 'C:/work'
+    expect(localLinkFile(root, 'C:/work/sample.md')).toEqual({ rel: 'sample.md' })
+    expect(localLinkFile(root, 'D:\\받은 파일\\spec.html:12')).toEqual({
+      rel: 'spec.html',
+      externalPath: 'D:/받은 파일/spec.html',
+      line: 12,
+    })
+    expect(localLinkFile('/work', '/other/readme.md')).toEqual({ rel: 'readme.md', externalPath: '/other/readme.md' })
+    expect(localLinkFile(root, 'next.md', true, 'D:/other/spec.md')).toEqual({ rel: 'next.md', externalPath: 'D:/other/next.md' })
+    expect(previewFile(root, 'C:/other/sample.md')).toBeNull()
+    for (const raw of [
+      '../outside.md',
+      'file://server/a.md',
+      '//server/share/a.md',
+      '\\\\server\\share\\a.md',
+      'C:/x/%2e%2e/a.md',
+      'D:/.Git/config',
+      'D:/a.md:stream',
+      'D:/a\u202eb.md',
+      'D:/a%0a.md',
+      'javascript:alert(1)',
+    ]) {
+      expect(localLinkFile(root, raw, true), raw).toBeNull()
+    }
+  })
+
   it('마지막 확장자만 대소문자 구분 없이 인식한다', () => {
     for (const ext of ['md', 'MARKDOWN', 'Mdx']) expect(previewFormat('docs/note.' + ext)).toBe('markdown')
     for (const ext of ['json', 'csv', 'tsv']) expect(previewFormat('data.' + ext.toUpperCase())).toBe(ext)
@@ -96,6 +142,11 @@ describe('파일 미리보기', () => {
     for (const value of ['C:/다른 폴더/a.md', '../기록 파일.md', 'https://example.org/a.md', 'file://remote/share/a.md', '.git/config']) {
       expect(findFiles('[SPEC.md](<' + value + '>)', 'C:/repo')).toEqual([])
     }
+  })
+
+  it('일반 문서에서 미완성 링크 다음 줄의 독립된 파일을 유지한다', () => {
+    const prefix = '[미완성](<docs/\r\n'
+    expect(findFiles(prefix + 'README.md', '/work')).toEqual([{ start: prefix.length, text: 'README.md', file: { rel: 'README.md' } }])
   })
 
   it('괄호와 공백이 있는 마크다운 경로의 끝을 찾는다', () => {

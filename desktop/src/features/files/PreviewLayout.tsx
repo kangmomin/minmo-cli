@@ -7,6 +7,7 @@ import { useDeps } from '../../app/deps'
 import { useHost } from '../../app/host'
 import { SplitHandle } from '../../components/SplitHandle'
 import { Button } from '../../components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '../../components/ui/dialog'
 import { cn } from '../../lib/utils'
 import { useUiStore } from '../../store/ui'
 import { useNarrow } from '../terminal/TerminalKeyBar'
@@ -24,9 +25,13 @@ const StructurePreview = lazy(() => import('./StructurePreview'))
 const CodePreview = lazy(() => import('./CodePreview'))
 
 const keyOf = ({ scope, root }: PreviewLocation) => JSON.stringify([scope, root])
+const fileKey = (file: PreviewFile) => file.externalPath ?? file.rel
 
 export function PreviewLayout({ location, children }: { location: PreviewLocation | null; children: ReactNode }) {
   const [tabs, setTabs] = useState<Record<string, Tabs>>({})
+  const [pending, setPending] = useState<{ where: PreviewLocation; file: PreviewFile; trigger: Element | null } | null>(null)
+  const { tauri } = useDeps()
+  const local = useHost().alias === null && tauri.runtime !== 'remote'
   const narrow = useNarrow()
   const saved = useUiStore((s) => s.previewRatio)
   const [draft, setDraft] = useState<number | null>(null)
@@ -38,18 +43,28 @@ export function PreviewLayout({ location, children }: { location: PreviewLocatio
   const requested = savedTabs?.selectedAt === seq && savedTabs.focusToken === token
   const current = !narrow || requested ? savedTabs : undefined
   const focus = useRef<HTMLElement | null>(null)
-  // Why: 이 함수가 바뀌면 모든 터미널이 다시 마운트된다. 터미널마다 자기 호스트와 작업 폴더를 함께 넘긴다.
-  const open = useCallback<OpenPreview>((where, file) => {
+  if (pending && (!local || keyOf(pending.where) !== key)) setPending(null)
+  const show = useCallback<OpenPreview>((where, file) => {
     const id = keyOf(where)
+    const active = fileKey(file)
     const { selectSeq: selectedAt, focusRequest } = useUiStore.getState()
-    if (document.activeElement instanceof HTMLElement && !document.activeElement.closest('[data-file-preview]'))
-      focus.current = document.activeElement
     setTabs((prev) => {
       const files = prev[id]?.files ?? []
-      const next = files.some((f) => f.rel === file.rel) ? files.map((f) => (f.rel === file.rel ? file : f)) : [...files, file]
-      return { ...prev, [id]: { files: next, active: file.rel, selectedAt, focusToken: focusRequest?.token ?? 0 } }
+      const next = files.some((f) => fileKey(f) === active) ? files.map((f) => (fileKey(f) === active ? file : f)) : [...files, file]
+      return { ...prev, [id]: { files: next, active, selectedAt, focusToken: focusRequest?.token ?? 0 } }
     })
   }, [])
+
+  // Why: 이 함수가 바뀌면 모든 터미널이 다시 마운트된다. 확인 전에는 파일을 탭이나 조회 캐시에 넣지 않는다.
+  const open = useCallback<OpenPreview>(
+    (where, file) => {
+      if (document.activeElement instanceof HTMLElement && !document.activeElement.closest('[data-file-preview]'))
+        focus.current = document.activeElement
+      if (file.externalPath) setPending({ where, file, trigger: document.activeElement })
+      else show(where, file)
+    },
+    [show],
+  )
 
   const move = useCallback((where: PreviewLocation, from: string, to: string | null) => {
     const id = keyOf(where)
@@ -60,24 +75,33 @@ export function PreviewLayout({ location, children }: { location: PreviewLocatio
       const rename = (rel: string) => (to === null ? null : to + rel.slice(from.length))
       const entries = new Map<string, PreviewFile>()
       for (const file of group.files) {
-        const rel = affected(file.rel) ? rename(file.rel) : file.rel
-        if (rel !== null) entries.set(rel, { ...file, rel })
+        if (file.externalPath) entries.set(file.externalPath, file)
+        else {
+          const rel = affected(file.rel) ? rename(file.rel) : file.rel
+          if (rel !== null) entries.set(rel, { ...file, rel })
+        }
       }
       const files = [...entries.values()]
       const next = { ...prev }
       if (files.length === 0) delete next[id]
-      else next[id] = { ...group, files, active: affected(group.active) ? (rename(group.active) ?? files[0].rel) : group.active }
+      else next[id] = { ...group, files, active: affected(group.active) ? (rename(group.active) ?? fileKey(files[0])) : group.active }
       return next
     })
   }, [])
 
+  function cancel() {
+    const trigger = pending?.trigger
+    setPending(null)
+    if (trigger instanceof HTMLElement) requestAnimationFrame(() => trigger.focus({ preventScroll: true }))
+  }
+
   function close(rel: string) {
     if (!key || !current) return
-    const i = current.files.findIndex((f) => f.rel === rel)
-    const files = current.files.filter((f) => f.rel !== rel)
+    const i = current.files.findIndex((f) => fileKey(f) === rel)
+    const files = current.files.filter((f) => fileKey(f) !== rel)
     const next = { ...tabs }
     if (files.length) {
-      const active = current.active === rel ? (files[i] ?? files.at(-1)!).rel : current.active
+      const active = current.active === rel ? fileKey(files[i] ?? files.at(-1)!) : current.active
       next[key] = { ...current, active, files }
     } else {
       delete next[key]
@@ -93,6 +117,38 @@ export function PreviewLayout({ location, children }: { location: PreviewLocatio
     <OpenPreviewContext.Provider value={open}>
       <MovePreviewContext.Provider value={move}>
         <PreviewLocationContext.Provider value={location}>
+          {pending && local && keyOf(pending.where) === key && (
+            <Dialog
+              open
+              onOpenChange={(value) => {
+                if (!value) cancel()
+              }}
+            >
+              <DialogContent onCloseAutoFocus={(event) => event.preventDefault()}>
+                <DialogTitle>작업 폴더 밖의 파일을 열까요?</DialogTitle>
+                <DialogDescription>경로를 확인해 주세요. 아래 파일 하나만 읽어 미리봅니다.</DialogDescription>
+                <p
+                  dir="ltr"
+                  className="max-h-[40vh] min-w-0 overflow-auto rounded bg-muted p-3 font-mono text-sm whitespace-pre-wrap break-all select-text"
+                >
+                  {pending.file.externalPath}
+                </p>
+                <DialogFooter>
+                  <Button variant="outline" onClick={cancel}>
+                    취소
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      show(pending.where, pending.file)
+                      setPending(null)
+                    }}
+                  >
+                    미리보기
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          )}
           <div className="relative flex min-h-0 min-w-0 flex-1">
             <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto" inert={!!current && narrow}>
               {children}
@@ -132,7 +188,7 @@ export function PreviewLayout({ location, children }: { location: PreviewLocatio
                     requested={requested}
                     location={location}
                     tabs={current}
-                    select={(file) => open(location, file)}
+                    select={(file) => show(location, file)}
                     close={close}
                   />
                 </aside>
@@ -162,7 +218,7 @@ function PreviewTabs({
   const gap = useUiStore((s) => s.tabGap)
   const selected = useRef<HTMLButtonElement>(null)
   const { files, active } = tabs
-  const index = files.findIndex((f) => f.rel === active)
+  const index = files.findIndex((f) => fileKey(f) === active)
   const file = files[index]
   useEffect(() => {
     if (requested) selected.current?.focus({ preventScroll: true })
@@ -180,7 +236,7 @@ function PreviewTabs({
           const Icon = imageType(f.rel) ? ImageIcon : FileTextIcon
           return (
             <div
-              key={f.rel}
+              key={fileKey(f)}
               className={cn('flex max-w-[min(14rem,90%)] shrink-0 items-center rounded', i === index && 'bg-background shadow-sm')}
             >
               <button
@@ -192,7 +248,7 @@ function PreviewTabs({
                 aria-selected={i === index}
                 aria-controls={`${uid}-panel`}
                 tabIndex={i === index ? 0 : -1}
-                title={f.rel}
+                title={fileKey(f)}
                 onClick={() => select(f)}
                 onKeyDown={(e) => {
                   const n =
@@ -208,7 +264,7 @@ function PreviewTabs({
                   if (n !== null) {
                     e.preventDefault()
                     select(files[(n + files.length) % files.length])
-                  } else if (e.key === 'Delete') close(f.rel)
+                  } else if (e.key === 'Delete') close(fileKey(f))
                 }}
               >
                 <Icon className="size-3.5 shrink-0" />
@@ -219,8 +275,8 @@ function PreviewTabs({
                 variant="ghost"
                 size="icon-sm"
                 className="size-6 shrink-0"
-                aria-label={`${f.rel} 미리보기 닫기`}
-                onClick={() => close(f.rel)}
+                aria-label={`${fileKey(f)} 미리보기 닫기`}
+                onClick={() => close(fileKey(f))}
               >
                 <XIcon />
               </Button>
@@ -229,7 +285,7 @@ function PreviewTabs({
         })}
       </div>
       <div id={`${uid}-panel`} role="tabpanel" aria-labelledby={`${uid}-${index}`} className="flex min-h-0 flex-1 flex-col">
-        <FileContent key={file.rel} location={location} file={file} select={select} />
+        <FileContent key={active} location={location} file={file} select={select} />
       </div>
     </>
   )
@@ -248,17 +304,28 @@ function largeDocument(text: string) {
 function FileContent({ location, file, select }: { location: PreviewLocation; file: PreviewFile; select(file: PreviewFile): void }) {
   const { tauri } = useDeps()
   const { root, scope } = location
-  const { rel, line } = file
+  const { rel, line, externalPath } = file
   const mime = imageType(rel)
   const format = previewFormat(rel)
   const local = useHost().alias === null && tauri.runtime !== 'remote'
-  const browser = useMutation({ mutationFn: () => tauri.openHtmlFile(root, rel), retry: false })
+  const browser = useMutation({
+    mutationFn: async () => {
+      if (externalPath) await tauri.previewLocalFile(externalPath, 'openHtml')
+      else await tauri.openHtmlFile(root, rel)
+    },
+    retry: false,
+  })
   const [failedAt, setFailedAt] = useState<number | null>(null)
   const [zoom, setZoom] = useState(false)
   const mark = useRef<HTMLElement>(null)
   const result = useQuery({
-    queryKey: ['preview', scope, root, rel],
+    queryKey: ['preview', scope, root, fileKey(file)],
     queryFn: async () => {
+      if (externalPath) {
+        if (!local) throw new Error('이 PC에서만 열 수 있는 파일입니다.')
+        const data = await tauri.previewLocalFile(externalPath, mime || format === 'pdf' ? 'binary' : 'text')
+        return mime ? `data:${mime};base64,${data}` : data
+      }
       // Why: 기존 호스트의 readImageFile은 작업 폴더 안의 바이너리를 최대 5MiB까지 Base64로 읽는다.
       if (format === 'pdf') return tauri.readImageFile(root, rel)
       if (mime) return `data:${mime};base64,${await tauri.readImageFile(root, rel)}`
@@ -279,8 +346,8 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
   return (
     <>
       <div className="@container flex min-w-0 flex-wrap items-center gap-2 border-b px-2 py-1">
-        <span className="flex-1 truncate font-mono text-xs text-muted-foreground select-all" title={rel}>
-          {rel}
+        <span className="flex-1 truncate font-mono text-xs text-muted-foreground select-all" title={fileKey(file)}>
+          {fileKey(file)}
           {line ? `:${line}` : ''}
         </span>
         {format === 'html' && local && result.isSuccess && (
@@ -357,7 +424,7 @@ function FileContent({ location, file, select }: { location: PreviewLocation; fi
                 </p>
               }
             >
-              <FormattedPreview format={format} rel={rel} root={root} text={result.data} />
+              <FormattedPreview format={format} rel={rel} root={root} text={result.data} externalPath={externalPath} />
             </Suspense>
           </PreviewBoundary>
         ) : (
@@ -382,17 +449,19 @@ function FormattedPreview({
   rel,
   root,
   text,
+  externalPath,
 }: {
   format: NonNullable<ReturnType<typeof previewFormat>>
+  externalPath?: string
   rel: string
   root: string
   text: string
 }) {
   switch (format) {
     case 'markdown':
-      return <MarkdownBody body={text} sourceFile={rel} />
+      return <MarkdownBody body={text} sourceFile={externalPath ?? rel} />
     case 'html':
-      return <HtmlPreview root={root} rel={rel} text={text} />
+      return <HtmlPreview root={externalPath ? null : root} rel={rel} text={text} />
     case 'pdf':
       return <PdfPreview base64={text} />
     case 'code':

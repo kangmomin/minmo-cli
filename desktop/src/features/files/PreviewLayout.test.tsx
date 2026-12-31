@@ -9,9 +9,9 @@ import { OpenPreviewContext } from './filePreview'
 import { PreviewLayout } from './PreviewLayout'
 
 const location = { scope: 'example#1', root: '/work' }
-function OpenFile({ rel }: { rel: string }) {
+function OpenFile({ rel, externalPath }: { rel: string; externalPath?: string }) {
   const open = useContext(OpenPreviewContext)!
-  return <button onClick={() => open(location, { rel })}>파일 열기</button>
+  return <button onClick={() => open(location, { rel, externalPath })}>{externalPath ?? '파일 열기'}</button>
 }
 
 function show(rel: string, text: string, overrides: Partial<TauriApi> = {}) {
@@ -33,6 +33,56 @@ function show(rel: string, text: string, overrides: Partial<TauriApi> = {}) {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
 
 describe('사이드 미리보기 서식', () => {
+  it('외부 HTML은 확인 전까지 읽지 않고 같은 이름의 내부 파일이나 연결된 자료를 읽지 않는다', async () => {
+    const path = '/outside/spec.html'
+    const { tauri } = createFakeTauri({
+      previewLocalFile: async () => '<link rel="stylesheet" href="side.css"><img src="other.png"><p>외부 문서</p>',
+      readTextFile: async () => ({ content: '내부 문서', version: 'v1' }),
+    })
+    renderWithDeps(
+      <PreviewLayout location={location}>
+        <OpenFile rel="spec.html" externalPath={path} />
+        <OpenFile rel="spec.html" />
+      </PreviewLayout>,
+      makeDeps({ tauri }),
+    )
+    click(path)
+    click('취소')
+    expect(tauri.previewLocalFile).not.toHaveBeenCalled()
+    click(path)
+    click('미리보기')
+    expect(await screen.findByTitle('HTML 미리보기')).toHaveAttribute('srcdoc', expect.stringContaining('외부 문서'))
+    expect(tauri.previewLocalFile).toHaveBeenCalledWith(path, 'text')
+    expect(tauri.readImageFile).not.toHaveBeenCalled()
+    expect(tauri.readTextFile).not.toHaveBeenCalled()
+    click('파일 열기')
+    await waitFor(() => expect(screen.getByTitle('HTML 미리보기')).toHaveAttribute('srcdoc', expect.stringContaining('내부 문서')))
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+    click('spec.html 미리보기 닫기')
+    expect(await screen.findByTitle('HTML 미리보기')).toHaveAttribute('srcdoc', expect.stringContaining('외부 문서'))
+    click('원문 보기')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(tauri.readTextFile).toHaveBeenCalledOnce()
+  })
+
+  it('외부 Markdown의 다른 문서도 별도로 확인하고 취소하면 읽지 않는다', async () => {
+    const path = '/outside/docs/spec.md'
+    const { tauri } = createFakeTauri({ previewLocalFile: async () => '[다음](../next.md#L2)' })
+    renderWithDeps(
+      <PreviewLayout location={location}>
+        <OpenFile rel="spec.md" externalPath={path} />
+      </PreviewLayout>,
+      makeDeps({ tauri }),
+    )
+    click(path)
+    click('미리보기')
+    fireEvent.click(await screen.findByRole('button', { name: '다음' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('/outside/next.md')
+    click('취소')
+    expect(tauri.previewLocalFile).toHaveBeenCalledOnce()
+    expect(tauri.readTextFile).not.toHaveBeenCalled()
+  })
+
   it('Markdown을 읽기 전용으로 표시하고 문서 기준 링크와 줄 강조를 유지한다', async () => {
     const text = [
       '# 사용법',

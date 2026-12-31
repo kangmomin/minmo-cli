@@ -12,6 +12,7 @@ export interface MinmoMockHandle {
   /** openUrl 로 연 URL 목록 (로그인 승인 주소 확인용) */
   openedUrls: string[]
   openedHtmlFiles: { root: string; rel: string }[]
+  previewedLocalFiles: string[]
   /** peerOpen 으로 연 다른 PC(와 열 곳) */
   openedPeers: { id: string; open: unknown }[]
   /** windowOpen 으로 연 새 창(범위·제목) */
@@ -200,6 +201,7 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
   const handle: MinmoMockHandle = {
     openedUrls: [],
     openedHtmlFiles: [],
+    previewedLocalFiles: [],
     openedPeers: [],
     openedWindows: [],
     get keychain() {
@@ -637,6 +639,19 @@ export function createTauriMock(opts?: TauriMockOptions): TauriApi {
     openDir: async () => {},
     openHtmlFile: async (root, rel) => {
       handle.openedHtmlFiles.push({ root, rel })
+    },
+    previewLocalFile: async (path, action) => {
+      const split = path.lastIndexOf('/')
+      const root = path.slice(0, split) || '/'
+      const rel = path.slice(split + 1)
+      if (action === 'openHtml') {
+        handle.openedHtmlFiles.push({ root, rel })
+        return ''
+      }
+      handle.previewedLocalFiles.push(path)
+      const content = textFiles.get(fileKey(root, rel))
+      if (content === undefined) throw new Error('파일이 없습니다')
+      return content
     },
     listDir: async (root, rel) => listEntries(root, rel),
     readTextFile: async (root, rel) => {

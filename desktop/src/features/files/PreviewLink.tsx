@@ -1,7 +1,7 @@
 import { useContext } from 'react'
 import type { ReactNode } from 'react'
 
-import { findFiles, OpenPreviewContext, previewFile, PreviewLocationContext } from './filePreview'
+import { findFiles, localLinkFile, OpenPreviewContext, previewFile, PreviewLocationContext } from './filePreview'
 import type { PreviewFile } from './filePreview'
 
 function LinkButton({ file, children }: { file: PreviewFile; children: ReactNode }) {
@@ -12,7 +12,7 @@ function LinkButton({ file, children }: { file: PreviewFile; children: ReactNode
     <button
       type="button"
       className="cursor-pointer text-left text-primary underline underline-offset-2 hover:decoration-2"
-      title={`${file.rel} · 사이드 탭에서 열기`}
+      title={`${file.externalPath ?? file.rel} · 사이드 탭에서 열기`}
       onClick={() => open(location, file)}
     >
       {children}
@@ -22,7 +22,8 @@ function LinkButton({ file, children }: { file: PreviewFile; children: ReactNode
 
 export function PreviewLink({ href, children, sourceFile }: { href?: string; children: ReactNode; sourceFile?: string }) {
   const location = useContext(PreviewLocationContext)
-  const file = location && href && previewFile(location.root, href, true, sourceFile)
+  const parse = sourceFile && /^(?:[a-z]:)?[/]/i.test(sourceFile) ? localLinkFile : previewFile
+  const file = location && href && parse(location.root, href, true, sourceFile)
   return file ? <LinkButton file={file}>{children}</LinkButton> : <span>{children}</span>
 }
 

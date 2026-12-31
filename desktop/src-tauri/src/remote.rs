@@ -2121,6 +2121,7 @@ mod tests {
             "appUpdateInstall",
             "openDir",
             "openHtmlFile",
+            "previewLocalFile",
             "openUrl",
             "pickFolder",
             "sshHostSave",

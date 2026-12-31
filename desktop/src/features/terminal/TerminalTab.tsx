@@ -15,6 +15,8 @@ import { remotePty } from '../../lib/sshHost'
 import { RemoteDisconnected } from '../../lib/remoteConnection'
 import type { PtyTmux, TauriApi, WindowsPty } from '../../lib/tauri'
 import { terminalBackground, terminalTheme } from '../../lib/theme'
+import { useReposStore } from '../../store/repos'
+import { useSessionStore } from '../../store/session'
 import { useUiStore } from '../../store/ui'
 import type { UiState } from '../../store/ui'
 import { LAUNCH_DELAY_MS, dropLaunch, isLaunchCancelled, looksLikeAuthPrompt, markLaunched, takeLaunch } from '../agents/launchQueue'
@@ -513,9 +515,15 @@ function TerminalSession({
     // ssh 원격의 프로그램은 이 PC 의 브라우저·클립보드를 쓸 수 없다(#76) — 링크는 Ctrl+클릭으로 이 화면에서 열고,
     // 프로그램의 복사(OSC 52)는 이 화면의 클립보드에 쓴다. 둘 다 t.dispose() 때 함께 풀린다.
     // 지난 출력을 다시 그릴 때의 옛 복사는 버린다 — 지금 클립보드를 옛 내용으로 덮어쓰지 않게
+    const localPreview = remoteHost === undefined && tauri.runtime !== 'remote'
     attachLinks(t, (url) => void tauri.openUrl(url).catch(() => undefined), preview ? {
       root: spec.cwd,
+      // Why: 폴더 목록은 줄바꿈에서 사라진 공백을 복원할 때만 쓴다. 등록 여부와 관계없이 외부 경로는 확인이 필요하다.
+      localRoots: localPreview ? () => Object.values(useReposStore.getState().local).filter((r) => r.hostId === 'local').map((r) => r.path) : undefined,
       open: (file) => preview({ root: spec.cwd, scope: spec.issueId }, file),
+      blocked: () => useSessionStore.getState().setNotice(
+        localPreview ? '이 경로를 열 수 없습니다. 이 PC의 파일 경로를 확인해 주세요.' : `원격 연결에서는 현재 작업 폴더(${spec.cwd}) 안의 파일만 미리볼 수 있습니다.`,
+      ),
     } : undefined)
     attachOsc52(t, (text) => {
       if (!replaying) copyText(text)

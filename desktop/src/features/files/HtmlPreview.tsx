@@ -16,7 +16,7 @@ const attributes = new Set(
   ).split(' '),
 )
 
-async function pageSource(tauri: TauriApi, root: string, rel: string, text: string, signal: AbortSignal) {
+async function pageSource(tauri: TauriApi, root: string | null, rel: string, text: string, signal: AbortSignal) {
   // Why: 실제 문서에 넣기 전에 네트워크 요청 없이 파싱하고, 로컬 자료만 기존 호스트의 경로 검사를 거쳐 읽는다.
   const page = parse(text)
   const cache = new Map<string, string>()
@@ -25,6 +25,7 @@ async function pageSource(tauri: TauriApi, root: string, rel: string, text: stri
 
   async function read(path: string, mime?: string) {
     signal.throwIfAborted()
+    if (root === null) return ''
     if (!cache.has(path)) {
       if (cache.size >= 32 || remaining <= 0) {
         incomplete = true
@@ -49,6 +50,10 @@ async function pageSource(tauri: TauriApi, root: string, rel: string, text: stri
   function local(url: string, from: string) {
     const path = url.trim().split(/[?#]/, 1)[0]
     if (!path || /^(?:[a-z][\w+.-]*:|[/\\]{2})/i.test(path)) return
+    if (root === null) {
+      incomplete = true
+      return
+    }
     if (path.startsWith('/')) return previewFile(root, path.slice(1), true)?.rel
     return previewFile(root, path, true, from)?.rel
   }
@@ -117,7 +122,7 @@ async function pageSource(tauri: TauriApi, root: string, rel: string, text: stri
   return { source: '<!DOCTYPE html>' + serializeOuter(doc), incomplete }
 }
 
-export default function HtmlPreview({ root, rel, text }: { root: string; rel: string; text: string }) {
+export default function HtmlPreview({ root, rel, text }: { root: string | null; rel: string; text: string }) {
   const { tauri } = useDeps()
   const [page, setPage] = useState<Awaited<ReturnType<typeof pageSource>> | 'error'>()
   useEffect(() => {
