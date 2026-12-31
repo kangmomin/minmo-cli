@@ -38,7 +38,9 @@ async function clickLink(page: Page, data: string, position = { x: 24, y: 7 }) {
   const screen = page.locator('[data-testid="terminal-pane"] .xterm-screen')
   await screen.hover({ position: { x: 40, y: 50 } })
   await page.evaluate((s) => window.__MINMO_MOCK__!.emitPty(1, '\x1b[2J\x1b[H' + s + '\r\n'), data)
-  await expect(page.getByTestId('terminal-pane')).toContainText(data.includes(']8;') ? 'image-link' : data)
+  await expect(page.getByTestId('terminal-pane')).toContainText(
+    data.includes(']8;') ? 'image-link' : data.split('\r\n').at(-1)!.trimStart(),
+  )
   await screen.hover({ position, modifiers: ['Control'] })
   await expect(screen).toHaveClass(/xterm-cursor-pointer/)
   await screen.click({ position, modifiers: ['Control'] })
@@ -64,6 +66,62 @@ test('긴 Markdown 링크의 제목과 다음 줄의 경로를 Ctrl+클릭하면
   await clickLink(page, link, { x: 24, y: 26 })
   await expect(heading).toBeVisible()
   await preview.getByRole('button', { name: '브라우저에서 열기' }).click()
+  await expect.poll(() => page.evaluate(() => window.__MINMO_MOCK__!.openedHtmlFiles)).toEqual([{ root, rel }])
+})
+
+test('CLI가 직접 나눈 Markdown 링크의 제목과 파일명 조각에서 같은 문서를 연다', async ({ page }) => {
+  const rel = 'sample-app-spec.md'
+  const root = await page.evaluate((file) => {
+    const dir = JSON.parse(localStorage.getItem('minmo-ui')!).state.worktreePathMap['my-org/widgets#42'].path
+    window.__MINMO_MOCK__!.seedFolder(dir, { [file]: '# 파일 관리 기능 명세' })
+    return dir
+  }, rel)
+  await openTerminal(page)
+  const pane = page.getByTestId('terminal-pane')
+  await expect(pane).toContainText('minmo mock terminal')
+  const screen = pane.locator('.xterm-screen')
+  const lineH = (await screen.boundingBox())!.height / (await pane.locator('.xterm-accessibility-tree > div').count())
+  const output = `[SPEC 한 장씩 읽기 — 추천](<\r\n  ${root}/sample-app-\r\n  spec.md>)`
+  const rendered = `SPEC.md\r\n  (${root}/${rel})`
+  for (const [text, row] of [
+    [output, 0],
+    [output, 2],
+    [rendered, 0],
+    [`SPEC 한 장씩 읽기 — 추천 (${rel})`, 0],
+    [`SPEC.md\r\n  (${rel})`, 0],
+  ] as const) {
+    await clickLink(page, text, { x: 32, y: lineH * (row + 0.5) })
+    await expect(side(page).getByRole('heading', { name: '파일 관리 기능 명세' })).toBeVisible()
+    await side(page)
+      .getByRole('button', { name: rel + ' 미리보기 닫기' })
+      .click()
+    await expect(side(page)).toBeHidden()
+  }
+})
+
+test('로컬 외부 파일은 확인 후에만 읽고 브라우저는 별도로 연다', async ({ page }) => {
+  const root = 'C:/Users/test/Documents/메신저로 받은 파일/sample_app'
+  const rel = 'sample-app-spec.html'
+  const path = root + '/' + rel
+  await page.evaluate(({ root, rel }) => window.__MINMO_MOCK__!.seedFolder(root, { [rel]: '<h1>한 장씩 읽기</h1>' }), { root, rel })
+  await openTerminal(page)
+  await expect(page.getByTestId('terminal-pane')).toContainText('minmo mock terminal')
+  await clickLink(page, `SPEC 한 장씩 읽기 — 추천 (${path})`)
+  const dialog = page.getByRole('dialog', { name: '작업 폴더 밖의 파일을 열까요?' })
+  await expect(dialog.getByText(path)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '취소' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(side(page)).toBeHidden()
+  expect(await page.evaluate(() => window.__MINMO_MOCK__!.previewedLocalFiles)).toEqual([])
+  await clickLink(page, `[SPEC 한 장씩 읽기 — 추천](<${path}>)`)
+  await expect(dialog.getByText(path)).toBeVisible()
+  expect(await page.evaluate(() => window.__MINMO_MOCK__!.previewedLocalFiles)).toEqual([])
+  await dialog.getByRole('button', { name: '미리보기' }).click()
+  await expect(side(page).frameLocator('iframe').getByRole('heading', { name: '한 장씩 읽기' })).toBeVisible()
+  expect(await page.evaluate(() => window.__MINMO_MOCK__!.previewedLocalFiles)).toEqual([path])
+  expect(await page.evaluate(() => window.__MINMO_MOCK__!.openedHtmlFiles)).toEqual([])
+  await side(page).getByRole('button', { name: '브라우저에서 열기' }).click()
   await expect.poll(() => page.evaluate(() => window.__MINMO_MOCK__!.openedHtmlFiles)).toEqual([{ root, rel }])
 })
 

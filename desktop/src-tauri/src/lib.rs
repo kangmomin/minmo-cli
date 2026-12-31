@@ -120,6 +120,7 @@ pub fn run() {
             fs::remove_file_in,
             fs::open_dir,
             fs::open_html_file,
+            fs::preview_local_file,
             fs::fs_list_dir,
             fs::fs_read_text,
             fs::fs_read_image,

@@ -400,6 +400,10 @@ fn resolve_in(root: &str, rel: &str) -> Result<PathBuf, String> {
     if rel.trim().is_empty() {
         return Ok(root.to_path_buf());
     }
+    resolve_below(root, rel)
+}
+
+fn resolve_below(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel = safe_rel(rel)?;
     if rel.components().any(|c| {
         let name = c.as_os_str().to_string_lossy();
@@ -418,14 +422,19 @@ fn resolve_in(root: &str, rel: &str) -> Result<PathBuf, String> {
 }
 
 fn html_preview_path(root: &str, rel: &str) -> Result<PathBuf, String> {
-    let path = resolve_in(root, rel)?;
+    if rel.trim().is_empty() {
+        return Err("HTML 파일을 지정하세요".into());
+    }
+    checked_html(resolve_in(root, rel)?)
+}
+
+fn checked_html(path: PathBuf) -> Result<PathBuf, String> {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-    if rel.trim().is_empty()
-        || !(ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+    if !(ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
         || is_symlink(&path)
         || !path.is_file()
     {
-        return Err("작업 폴더 안의 일반 HTML 파일만 열 수 있습니다".into());
+        return Err("일반 HTML 파일만 열 수 있습니다".into());
     }
     Ok(path)
 }
@@ -434,6 +443,49 @@ fn html_preview_path(root: &str, rel: &str) -> Result<PathBuf, String> {
 pub fn open_html_file(root: String, rel: String) -> Result<(), String> {
     let path = html_preview_path(&root, &rel)?;
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+// 사용자 확인을 받은 로컬 미리보기 전용이다. 작업 폴더를 변경하거나 원격 RPC에 노출하지 않는다.
+fn local_preview_path(path: &str) -> Result<PathBuf, String> {
+    let p = guard_root_min(path, 1)?;
+    let invalid = "이 PC의 일반 파일만 미리볼 수 있습니다";
+    #[cfg(windows)]
+    if !matches!(p.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_)))
+    {
+        return Err(invalid.into());
+    }
+    if path.starts_with("//") || path.chars().any(char::is_control) {
+        return Err(invalid.into());
+    }
+    let volume = p.ancestors().last().ok_or(invalid)?;
+    let rel = p
+        .strip_prefix(volume)
+        .ok()
+        .and_then(Path::to_str)
+        .ok_or(invalid)?;
+    if rel.trim() != rel {
+        return Err(invalid.into());
+    }
+    let resolved = resolve_below(volume, rel)?;
+    if is_symlink(&resolved) || !resolved.is_file() {
+        return Err(invalid.into());
+    }
+    Ok(resolved)
+}
+
+#[tauri::command]
+pub fn preview_local_file(path: String, action: String) -> Result<String, String> {
+    let file = local_preview_path(&path)?;
+    match action.as_str() {
+        "text" => read_text_path(file).map(|f| f.content),
+        "binary" => read_image_path(file),
+        "openHtml" => {
+            tauri_plugin_opener::open_path(checked_html(file)?, None::<&str>)
+                .map_err(|e| e.to_string())?;
+            Ok(String::new())
+        }
+        _ => Err("지원하지 않는 미리보기 동작입니다".into()),
+    }
 }
 
 fn version_of(p: &Path) -> std::io::Result<String> {
@@ -489,7 +541,10 @@ pub fn fs_list_dir(root: String, rel: String) -> Result<Vec<DirEntry>, String> {
 /// 텍스트 파일 읽기. 실패 사유는 코드로 시작한다: file_too_large · file_binary · file_link
 #[tauri::command]
 pub fn fs_read_text(root: String, rel: String) -> Result<TextFile, String> {
-    let p = resolve_in(&root, &rel)?;
+    read_text_path(resolve_in(&root, &rel)?)
+}
+
+fn read_text_path(p: PathBuf) -> Result<TextFile, String> {
     if is_symlink(&p) {
         return Err("file_link: 심볼릭 링크는 열 수 없습니다".into());
     }
@@ -514,10 +569,13 @@ pub fn fs_read_text(root: String, rel: String) -> Result<TextFile, String> {
 
 #[tauri::command]
 pub fn fs_read_image(root: String, rel: String) -> Result<String, String> {
+    read_image_path(resolve_in(&root, &rel)?)
+}
+
+fn read_image_path(path: PathBuf) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::io::Read;
     const MAX_BYTES: u64 = 5 * 1024 * 1024;
-    let path = resolve_in(&root, &rel)?;
     if is_symlink(&path) || !path.is_file() {
         return Err("일반 이미지 파일만 열 수 있습니다".into());
     }
@@ -671,6 +729,45 @@ mod tests {
         let d = tmp(name);
         let s = d.to_string_lossy().into_owned();
         (d, s)
+    }
+
+    #[test]
+    fn local_preview_only_reads_an_absolute_regular_file() {
+        let (d, root) = root_of("local-preview");
+        let path = d.join("받은 파일.html");
+        std::fs::write(&path, "test").unwrap();
+        let name = path.to_string_lossy().replace('\\', "/");
+        assert_eq!(
+            preview_local_file(name.clone(), "text".into()).unwrap(),
+            "test"
+        );
+        assert_eq!(
+            preview_local_file(name.clone(), "binary".into()).unwrap(),
+            "dGVzdA=="
+        );
+        assert!(preview_local_file(name, "write".into()).is_err());
+        std::fs::create_dir(d.join(".git")).unwrap();
+        std::fs::write(d.join(".git/test.md"), "test").unwrap();
+        for bad in [
+            "",
+            "받은 파일.html",
+            &root,
+            "//server/share/file",
+            &format!("{root}/.git/test.md"),
+            &format!("{root}/.git/../받은 파일.html"),
+        ] {
+            assert!(local_preview_path(bad).is_err(), "{bad}");
+        }
+        #[cfg(windows)]
+        for bad in [
+            r"\\server\share\file",
+            r"\\?\C:\file",
+            r"\\.\C:\file",
+            &format!("{root}/받은 파일.html:stream"),
+        ] {
+            assert!(local_preview_path(bad).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

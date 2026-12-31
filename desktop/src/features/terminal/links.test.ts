@@ -11,11 +11,11 @@ vi.mock('@xterm/addon-web-links', () => ({
   },
 }))
 
-function setup() {
+function setup(preview?: Parameters<typeof attachLinks>[2]) {
   const addons: { kind?: string; handler?: (e: MouseEvent, uri: string) => void }[] = []
   const t = { options: {} as { linkHandler?: ILinkHandler | null }, loadAddon: (a: (typeof addons)[number]) => addons.push(a) }
   const open = vi.fn()
-  attachLinks(t as unknown as Terminal, open)
+  attachLinks(t as unknown as Terminal, open, preview)
   const webLinks = addons.find((a) => a.kind === 'web-links')?.handler
   const osc8 = t.options.linkHandler
   if (!webLinks || !osc8) throw new Error('링크 처리가 붙지 않았다')
@@ -25,6 +25,28 @@ function setup() {
 const click = (mods: MouseEventInit = {}) => new MouseEvent('mouseup', mods)
 
 describe('attachLinks', () => {
+  it('로컬 OSC 8은 등록하지 않은 경로도 확인 대상으로 넘긴다', () => {
+    const preview = { root: 'C:/work', open: vi.fn(), localRoots: () => [] }
+    const { open, osc8 } = setup(preview)
+    const range = { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } }
+    osc8.activate(click({ ctrlKey: true }), 'file:///D:/other%20folder/spec.html', range)
+    expect(preview.open).toHaveBeenCalledWith({ rel: 'spec.html', externalPath: 'D:/other folder/spec.html' })
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('다른 폴더의 OSC 8 파일 링크는 Ctrl+클릭한 경우에만 안내하며 외부 앱을 열지 않는다', () => {
+    const preview = { root: 'C:/work', open: vi.fn(), blocked: vi.fn() }
+    const { open, osc8 } = setup(preview)
+    const range = { start: { x: 1, y: 1 }, end: { x: 5, y: 1 } }
+    const uri = 'file:///C:/outside/spec.html'
+    osc8.activate(click(), uri, range)
+    expect(preview.blocked).not.toHaveBeenCalled()
+    osc8.activate(click({ ctrlKey: true }), uri, range)
+    expect(preview.blocked).toHaveBeenCalledOnce()
+    expect(preview.open).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('일반 URL: Ctrl+클릭·Cmd+클릭만 연다', () => {
     const { open, webLinks } = setup()
     webLinks(click(), 'https://example.com')

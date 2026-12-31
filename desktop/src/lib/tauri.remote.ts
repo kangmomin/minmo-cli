@@ -109,6 +109,7 @@ export function createRemoteTauri(conn: RemoteConnection): TauriApi {
     pickFolder: async () => null,
     openDir: hostOnly('폴더 열기'),
     openHtmlFile: hostOnly('HTML 파일 열기'),
+    previewLocalFile: hostOnly('이 PC의 파일 미리보기'),
     serverStatus: async () => ({ state: 'external', port: 0, message: null }),
     onServerStatus: async () => () => {},
     serverSettingsGet: async () => ({ port: 0, closeAction: 'tray', warning: null }),

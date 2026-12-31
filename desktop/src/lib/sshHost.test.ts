@@ -186,6 +186,7 @@ describe('createSshOps', () => {
     expect(await ops.platform()).toBe('darwin')
     await expect(ops.openDir('/w')).rejects.toThrow('원격 폴더')
     await expect(ops.openHtmlFile('/w', 'spec.html')).rejects.toThrow('원격 HTML')
+    await expect(ops.previewLocalFile('/tmp/spec.html', 'text')).rejects.toThrow('원격 연결')
   })
 })
 
